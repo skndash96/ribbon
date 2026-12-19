@@ -3,7 +3,15 @@
 1. Configure an AWS profile with access to `ap-south-1`; set a budget alarm.
 2. Run `sam validate --lint`, `sam build` and `sam deploy --guided --stack-name ribbon --region ap-south-1 --capabilities CAPABILITY_IAM`.
 3. Set SSM parameters `/ribbon/telegram_token` and `/ribbon/telegram_secret` as SecureString and `/ribbon/model_id` as String. A random secret can be generated with `openssl rand -hex 16`. Do not place secret values in shell history.
-4. Read `ApiUrl` from the stack outputs and set the Telegram webhook to `<ApiUrl>/tg`, specifying the same secret token with Telegram's `secret_token` field.
+4. Read `ApiUrl` from the stack outputs and set the Telegram webhook to `<ApiUrl>/tg`, specifying the same secret token with Telegram's `secret_token` field. The webhook uses the Telegram secret header and runs work asynchronously. For example, after setting `TG_TOKEN` privately in your shell:
+
+   ```sh
+   API_URL=$(aws cloudformation describe-stacks --stack-name ribbon --region ap-south-1 --query 'Stacks[0].Outputs[?OutputKey==`ApiUrl`].OutputValue' --output text)
+   TG_SECRET=$(aws ssm get-parameter --name /ribbon/telegram_secret --with-decryption --region ap-south-1 --query Parameter.Value --output text)
+   curl -fsS "https://api.telegram.org/bot${TG_TOKEN}/setWebhook" --data-urlencode "url=${API_URL}/tg" --data-urlencode "secret_token=${TG_SECRET}"
+   ```
+
+   Do not paste expanded commands or output into a ticket or commit; they may expose the bot token.
 5. Optionally set `/ribbon/web_url` to the hosted storefront URL.
 
 The `ApiUrl` output includes the throttled `/live` stage. Do not remove that stage from the webhook URL.

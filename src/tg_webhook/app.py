@@ -1,5 +1,324 @@
-"""Telegram webhook placeholder until Phase 2."""
+"""Telegram maker setup and media routing."""
+
+import base64
+import hmac
+import json
+import logging
+import os
+import re
+import time
+import unicodedata
+import uuid
+
+import boto3
+from boto3.dynamodb.conditions import Key
+from botocore.exceptions import ClientError
+
+from common import tg
+from common.aws import bucket_name, get_param, get_param_or_default, table
+from common.i18n import msg
+
+LOG = logging.getLogger(__name__)
+LANGUAGES = {"hi": "हिन्दी", "en": "English", "ta": "தமிழ்", "te": "తెలుగు", "mr": "मराठी", "bn": "বাংলা"}
+UPI_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{1,63}@[a-zA-Z][a-zA-Z0-9.-]{1,63}$")
+
+
+def _chat_key(chat_id):
+    """Return the transient chat partition key."""
+    return f"CHAT#{chat_id}"
+
+
+def _setup(chat_id):
+    """Fetch the maker's current setup step."""
+    return table().get_item(Key={"pk": _chat_key(chat_id), "sk": "SETUP"}).get("Item")
+
+
+def _set_setup(chat_id, stage, **fields):
+    """Save a resumable onboarding step for one week."""
+    item = {"pk": _chat_key(chat_id), "sk": "SETUP", "stage": stage,
+            "ttl": int(time.time()) + 7 * 86400, **fields}
+    table().put_item(Item=item)
+
+
+def _profile(chat_id):
+    """Look up the immutable profile using the maker's chat id."""
+    response = table().query(IndexName="GSI1", KeyConditionExpression=Key("gsi1pk").eq(_chat_key(chat_id)),
+                             Limit=1)
+    if response.get("Items"):
+        return response["Items"][0]
+    # A GSI is eventually consistent; consult the strongly consistent owner
+    # immediately after account creation instead of offering another signup.
+    owner = table().get_item(Key={"pk": _chat_key(chat_id), "sk": "OWNER"},
+                             ConsistentRead=True).get("Item")
+    if owner:
+        return table().get_item(Key={"pk": f"M#{owner['slug']}", "sk": "PROFILE"},
+                                ConsistentRead=True).get("Item")
+    return None
+
+
+def _url(slug):
+    """Return the hosted store or a non-secret placeholder."""
+    base = get_param_or_default(os.environ.get("WEB_URL_PARAM", "/ribbon/web_url"),
+                                "https://ribbon.example.com").rstrip("/")
+    return f"{base}/store.html?slug={slug}"
+
+
+def _slug(name):
+    """Make a stable collision-resistant ASCII slug, including non-Latin names."""
+    base = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().lower()
+    base = re.sub(r"[^a-z0-9]+", "-", base).strip("-")[:38] or "shop"
+    return f"{base}-{uuid.uuid4().hex[:4]}"
+
+
+def _create_profile(chat_id, setup, upi):
+    """Claim the chat exactly once and create its one store atomically."""
+    slug = _slug(setup["name"])
+    profile = {"pk": f"M#{slug}", "sk": "PROFILE", "slug": slug,
+               "name": setup["name"], "chatId": str(chat_id), "lang": setup["lang"],
+               "upiVpa": upi, "gsi1pk": _chat_key(chat_id), "gsi1sk": "PROFILE"}
+    owner = {"pk": _chat_key(chat_id), "sk": "OWNER", "slug": slug}
+    client = boto3.client("dynamodb")
+    from boto3.dynamodb.types import TypeSerializer
+    serializer = TypeSerializer()
+    serialize = lambda item: {key: serializer.serialize(value) for key, value in item.items()}
+    try:
+        client.transact_write_items(TransactItems=[
+            {"Put": {"TableName": os.environ["TABLE"], "Item": serialize(owner),
+                     "ConditionExpression": "attribute_not_exists(pk)"}},
+            {"Put": {"TableName": os.environ["TABLE"], "Item": serialize(profile),
+                     "ConditionExpression": "attribute_not_exists(pk)"}},
+        ])
+    except ClientError as exc:
+        if exc.response["Error"]["Code"] != "TransactionCanceledException":
+            raise
+        # A retried UPI message must never create a second store.
+        owner = table().get_item(Key={"pk": _chat_key(chat_id), "sk": "OWNER"}).get("Item")
+        if not owner:
+            raise
+        profile = table().get_item(Key={"pk": f"M#{owner['slug']}", "sk": "PROFILE"}).get("Item")
+        if not profile:
+            raise
+    table().delete_item(Key={"pk": _chat_key(chat_id), "sk": "SETUP"})
+    return profile
+
+
+def _start(chat_id):
+    """Resume onboarding or show the one existing store."""
+    profile = _profile(chat_id)
+    if profile:
+        tg.send_message(chat_id, f"{msg(profile['lang'], 'existing')}\n"
+                        f"<b>{tg.escape(profile['name'])}</b>\n{tg.escape(_url(profile['slug']))}")
+        return
+    setup = _setup(chat_id)
+    if setup and setup["stage"] == "upi":
+        tg.send_message(chat_id, msg(setup["lang"], "upi"))
+    elif setup and setup["stage"] in {"name", "name_voice"}:
+        tg.send_message(chat_id, msg(setup["lang"], "shop_name"))
+    else:
+        _set_setup(chat_id, "language")
+        keyboard = [[{"text": label, "callback_data": f"lang:{code}"}]
+                    for code, label in LANGUAGES.items()]
+        tg.send_message(chat_id, msg("en", "choose_language"), keyboard)
+
+
+def _save_media(chat_id, profile, kind, file_id, content_type):
+    """Store maker media privately and return its stable object key."""
+    data = tg.get_file_bytes(file_id)
+    if len(data) > 12 * 1024 * 1024:
+        raise ValueError("Media file exceeds limit")
+    scope = profile["slug"] if profile else f"pending-{chat_id}"
+    extension = "ogg" if kind in {"voice", "welcome"} else "jpg"
+    key = f"media/{kind}/{scope}/{uuid.uuid4().hex}.{extension}"
+    boto3.client("s3").put_object(Bucket=bucket_name(), Key=key, Body=data, ContentType=content_type)
+    return key
+
+
+def _begin_name_transcription(chat_id, key, lang):
+    """Asynchronously transcribe a voice shop name during setup."""
+    job = f"ribbon-name-{uuid.uuid4().hex}"
+    table().put_item(Item={"pk": f"JOB#{job}", "sk": "META", "chatId": str(chat_id),
+                           "kind": "setup_name", "ttl": int(time.time()) + 86400})
+    language = {"hi": "hi-IN", "en": "en-IN", "ta": "ta-IN", "te": "te-IN",
+                "mr": "mr-IN", "bn": "bn-IN"}[lang]
+    boto3.client("transcribe").start_transcription_job(
+        TranscriptionJobName=job, LanguageCode=language, MediaFormat="ogg",
+        Media={"MediaFileUri": f"s3://{bucket_name()}/{key}"},
+        OutputBucketName=bucket_name(), OutputKey=f"transcripts/{job}.json")
+
+
+def complete_name(chat_id, text):
+    """Move setup to UPI after a name transcription is received."""
+    setup = _setup(chat_id)
+    if not setup or setup["stage"] != "name_voice":
+        return
+    name = text.strip()[:80]
+    if not name:
+        _set_setup(chat_id, "name", lang=setup["lang"])
+        tg.send_message(chat_id, msg(setup["lang"], "shop_name"))
+        return
+    _set_setup(chat_id, "upi", lang=setup["lang"], name=name)
+    tg.send_message(chat_id, f"<b>{tg.escape(name)}</b>\n{msg(setup['lang'], 'upi')}")
+
+
+def _text(chat_id, text, profile):
+    """Handle onboarding text; later catalog text uses the shared route."""
+    if profile:
+        route_text(chat_id, text)
+        return
+    setup = _setup(chat_id)
+    if not setup:
+        _start(chat_id)
+    elif setup["stage"] in {"name", "name_voice"}:
+        name = text.strip()[:80]
+        if not name:
+            tg.send_message(chat_id, msg(setup["lang"], "shop_name"))
+            return
+        _set_setup(chat_id, "upi", lang=setup["lang"], name=name)
+        tg.send_message(chat_id, msg(setup["lang"], "upi"))
+    elif setup["stage"] == "upi":
+        upi = text.strip()
+        if not UPI_RE.fullmatch(upi):
+            tg.send_message(chat_id, msg(setup["lang"], "invalid_upi"))
+            return
+        created = _create_profile(chat_id, setup, upi)
+        tg.send_message(chat_id, f"{msg(created['lang'], 'ready')}\n{tg.escape(_url(created['slug']))}")
+    else:
+        tg.send_message(chat_id, msg("en", "choose_language"))
+
+
+def route_text(chat_id, text):
+    """Phase 3 extension point for the common voice/text catalog pipeline."""
+    profile = _profile(chat_id)
+    tg.send_message(chat_id, msg(profile["lang"], "received"))
+
+
+def _callback(callback):
+    """Always answer button taps, even stale or unexpected ones."""
+    data = callback.get("data", "")
+    chat_id = callback["message"]["chat"]["id"]
+    try:
+        if data.startswith("lang:"):
+            lang = data[5:]
+            setup = _setup(chat_id)
+            if lang in LANGUAGES and setup and setup["stage"] == "language" and not _profile(chat_id):
+                _set_setup(chat_id, "name", lang=lang)
+                tg.send_message(chat_id, msg(lang, "shop_name"))
+    finally:
+        tg.answer_callback(callback["id"])
+
+
+def _message(message):
+    """Route a private maker's commands, text and media."""
+    chat = message["chat"]
+    if chat.get("type", "private") != "private":
+        return
+    chat_id = chat["id"]
+    text = message.get("text", "")
+    if text == "/start" or text.startswith("/start "):
+        _start(chat_id)
+        return
+    profile = _profile(chat_id)
+    setup = None if profile else _setup(chat_id)
+    if profile and text in {"/welcome", "/avatar"}:
+        _set_setup(chat_id, text[1:], lang=profile["lang"])
+        tg.send_message(chat_id, msg(profile["lang"], "welcome_next" if text == "/welcome" else "avatar_next"))
+    elif "voice" in message:
+        if profile:
+            pending = _setup(chat_id)
+            kind = "welcome" if pending and pending["stage"] == "welcome" else "voice"
+            key = _save_media(chat_id, profile, kind, message["voice"]["file_id"], "audio/ogg")
+            if kind == "welcome":
+                table().update_item(Key={"pk": profile["pk"], "sk": "PROFILE"},
+                                    UpdateExpression="SET welcomeVoiceKey = :k", ExpressionAttributeValues={":k": key})
+                table().delete_item(Key={"pk": _chat_key(chat_id), "sk": "SETUP"})
+                tg.send_message(chat_id, msg(profile["lang"], "welcome_saved"))
+            else:
+                tg.send_message(chat_id, msg(profile["lang"], "saved_voice"))
+        elif setup and setup["stage"] in {"name", "name_voice"}:
+            key = _save_media(chat_id, None, "voice", message["voice"]["file_id"], "audio/ogg")
+            _set_setup(chat_id, "name_voice", lang=setup["lang"])
+            _begin_name_transcription(chat_id, key, setup["lang"])
+            tg.send_message(chat_id, msg(setup["lang"], "saved_voice"))
+        else:
+            _start(chat_id)
+    elif "photo" in message:
+        if not profile:
+            _start(chat_id)
+            return
+        pending = _setup(chat_id)
+        kind = "avatars" if pending and pending["stage"] == "avatar" else "photos"
+        key = _save_media(chat_id, profile, kind, message["photo"][-1]["file_id"], "image/jpeg")
+        if kind == "avatars":
+            table().update_item(Key={"pk": profile["pk"], "sk": "PROFILE"},
+                                UpdateExpression="SET avatarKey = :k", ExpressionAttributeValues={":k": key})
+            table().delete_item(Key={"pk": _chat_key(chat_id), "sk": "SETUP"})
+            tg.send_message(chat_id, msg(profile["lang"], "avatar_saved"))
+        else:
+            # Phase 3 can attach a photo sent before OR after the product text.
+            table().put_item(Item={"pk": _chat_key(chat_id), "sk": "LAST_PHOTO",
+                                   "key": key, "ttl": int(time.time()) + 600})
+            tg.send_message(chat_id, msg(profile["lang"], "saved_photo"))
+    elif text and not text.startswith("/"):
+        _text(chat_id, text, profile)
+    elif not profile:
+        _start(chat_id)
+
 
 def lambda_handler(event, context):
-    """Respond to Telegram while the bot routes are under development."""
+    """Verify the secret, acknowledge quickly, then process asynchronously."""
+    if "_ribbon_internal" in event and "requestContext" not in event:
+        _process_update(event["_ribbon_internal"])
+        return {"statusCode": 200, "body": "ok"}
+    headers = {key.lower(): value for key, value in (event.get("headers") or {}).items()}
+    provided = headers.get("x-telegram-bot-api-secret-token", "")
+    try:
+        expected = get_param(os.environ.get("TG_SECRET_PARAM", "/ribbon/telegram_secret"))
+    except Exception as exc:
+        LOG.error("Webhook secret unavailable (%s)", type(exc).__name__)
+        return {"statusCode": 503, "body": "Unavailable"}
+    if not hmac.compare_digest(provided, expected):
+        return {"statusCode": 401, "body": "Unauthorized"}
+    try:
+        raw = event.get("body") or "{}"
+        if event.get("isBase64Encoded"):
+            raw = base64.b64decode(raw)
+        update = json.loads(raw)
+        if not isinstance(update, dict):
+            raise ValueError("Invalid update")
+        function = os.environ.get("AWS_LAMBDA_FUNCTION_NAME")
+        if function:
+            boto3.client("lambda").invoke(FunctionName=function, InvocationType="Event",
+                                          Payload=json.dumps({"_ribbon_internal": update}).encode())
+        else:
+            # Local tests can route without a network or Lambda service.
+            _process_update(update)
+    except (ValueError, TypeError):
+        LOG.warning("Malformed Telegram update")
+    except Exception as exc:
+        LOG.error("Telegram dispatch failed (%s)", type(exc).__name__)
+        return {"statusCode": 503, "body": "Unavailable"}
     return {"statusCode": 200, "body": "ok"}
+
+
+def _process_update(update):
+    """Perform idempotent maker-side work after the webhook is acknowledged."""
+    try:
+        update_id = update.get("update_id")
+        if update_id is not None:
+            try:
+                table().put_item(Item={"pk": f"TGUPDATE#{update_id}", "sk": "SEEN",
+                                       "ttl": int(time.time()) + 86400},
+                                 ConditionExpression="attribute_not_exists(pk)")
+            except ClientError as exc:
+                if exc.response["Error"]["Code"] == "ConditionalCheckFailedException":
+                    return
+                raise
+        if "callback_query" in update:
+            _callback(update["callback_query"])
+        elif "message" in update:
+            _message(update["message"])
+    except (ValueError, KeyError, TypeError):
+        LOG.warning("Malformed Telegram update")
+    except Exception as exc:
+        # urllib exceptions may contain the Telegram token in their URL.
+        LOG.error("Telegram update processing failed (%s)", type(exc).__name__)

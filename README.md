@@ -7,10 +7,17 @@ A voice-first order desk for home sellers. A maker talks to a Telegram bot to bu
 Requires Python 3.12, AWS SAM and an AWS account in `ap-south-1`.
 
 ```sh
-python3.12 -m pytest -q
+python3.12 -m venv .venv
+.venv/bin/pip install -r requirements-dev.txt
+.venv/bin/python -m pytest -q
 sam validate --lint
 sam build
 ```
+
+Phase 2 supports secure Telegram webhook registration, language/shop name/UPI setup,
+text or voice shop names (asynchronous Transcribe), media storage, and `/avatar` and
+`/welcome`. Catalog extraction, publishing, the storefront and payment flow are
+**not implemented yet**; product text and voice are only acknowledged.
 
 To deploy (requires credentials and explicit approval):
 

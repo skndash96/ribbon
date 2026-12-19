@@ -86,9 +86,14 @@ Resources:
   TgWebhookFunction:
     Type: AWS::Serverless::Function
     Properties:
+      FunctionName: !Sub ${AWS::StackName}-tg-webhook
       Handler: tg_webhook.app.lambda_handler
+      Timeout: 29
       Policies:
         - Statement:
+            - Effect: Allow
+              Action: [lambda:InvokeFunction]
+              Resource: !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-tg-webhook
             - Effect: Allow
               Action: [ssm:GetParameter]
               Resource:
@@ -99,11 +104,14 @@ Resources:
               Action: [dynamodb:Query]
               Resource: !Sub ${RibbonTable.Arn}/index/GSI1
             - Effect: Allow
-              Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:TransactWriteItems]
+              Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem, dynamodb:TransactWriteItems]
               Resource: !GetAtt RibbonTable.Arn
             - Effect: Allow
               Action: [s3:PutObject]
               Resource: !Sub ${MediaBucket.Arn}/media/*
+            - Effect: Allow
+              Action: [transcribe:StartTranscriptionJob]
+              Resource: !Sub arn:aws:transcribe:${AWS::Region}:${AWS::AccountId}:transcription-job/ribbon-name-*
       Events:
         Telegram:
           Type: HttpApi
