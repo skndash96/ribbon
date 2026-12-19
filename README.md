@@ -15,9 +15,15 @@ sam build
 ```
 
 Phase 2 supports secure Telegram webhook registration, language/shop name/UPI setup,
-text or voice shop names (asynchronous Transcribe), media storage, and `/avatar` and
+Bedrock-assisted product and name brainstorming by text or voice (asynchronous Transcribe),
+media storage, and `/avatar` and
 `/welcome`. Catalog extraction, publishing, the storefront and payment flow are
 **not implemented yet**; product text and voice are only acknowledged.
+
+During signup, tap **Help me find an idea**, describe your interests, or give a
+shop name. Tap a suggested name to continue to UPI, or use `/name My Shop`
+to skip brainstorming. Ribbon keeps the last five exchanges in temporary setup
+state, removed on signup. The UPI step is handled outside Bedrock.
 
 To deploy (requires credentials and explicit approval):
 

@@ -52,6 +52,7 @@ def bot(monkeypatch):
     monkeypatch.setattr(app, "get_param_or_default", lambda name, default: default)
     monkeypatch.setattr(app, "_save_media", lambda *args: "media/test")
     monkeypatch.setattr(app, "_begin_name_transcription", Mock())
+    monkeypatch.setattr(app, "brainstorm", Mock(side_effect=lambda lang, history, text, ideas: ("Nice!", [text])))
     monkeypatch.setenv("TABLE", "test-table")
     return data, send, answer
 
@@ -70,6 +71,11 @@ def message(text=None, **extra):
 def callback(data):
     """Construct a button press."""
     return {"callback_query": {"id": "press-1", "data": data, "message": {"chat": {"id": 100}}}}
+
+
+def pick_first(send):
+    """Tap the first suggestion on the latest Telegram card."""
+    webhook(callback(send.call_args.args[2][0][0]["callback_data"]))
 
 
 def enrolled(bot):
@@ -102,6 +108,7 @@ def test_text_name_and_upi(bot, monkeypatch):
     webhook(message("/start"))
     webhook(callback("lang:en"))
     webhook(message("Sunita's Kitchen"))
+    pick_first(send)
     webhook(message("bad upi"))
     assert data.get_item(Key={"pk": "CHAT#100", "sk": "SETUP"})["Item"]["stage"] == "upi"
 
@@ -138,7 +145,8 @@ def test_voice_setup_then_transcript(bot):
     webhook(message(voice={"file_id": "voice-file"}))
     assert data.items[("CHAT#100", "SETUP")]["stage"] == "name_voice"
     app._begin_name_transcription.assert_called_once()
-    app.complete_name(100, "मेरी दुकान")
+    app.complete_name(100, "मेरी दुकान", data.items[("CHAT#100", "SETUP")]["job"])
+    pick_first(send)
     assert data.items[("CHAT#100", "SETUP")]["name"] == "मेरी दुकान"
     assert "UPI" in send.call_args.args[1]
 
@@ -196,7 +204,7 @@ def test_unexpected_callback_is_still_answered(bot):
 def test_setup_voice_event_completion(bot, monkeypatch):
     """A completed transcription advances voice-name setup."""
     data, send, _ = bot
-    app._set_setup(100, "name_voice", lang="en")
+    app._set_setup(100, "name_voice", lang="en", job="ribbon-name-1")
     data.put_item(Item={"pk": "JOB#ribbon-name-1", "sk": "META",
                         "chatId": "100", "kind": "setup_name"})
     monkeypatch.setattr(transcript_app, "table", lambda: data)
@@ -208,6 +216,7 @@ def test_setup_voice_event_completion(bot, monkeypatch):
     result = transcript_app.lambda_handler({"detail": {
         "TranscriptionJobName": "ribbon-name-1", "TranscriptionJobStatus": "COMPLETED"}}, None)
     assert result["status"] == "completed"
+    pick_first(send)
     assert data.items[("CHAT#100", "SETUP")]["name"] == "Meena Knits"
     assert "UPI" in send.call_args.args[1]
 
@@ -215,7 +224,7 @@ def test_setup_voice_event_completion(bot, monkeypatch):
 def test_failed_setup_voice_requests_retry(bot, monkeypatch):
     """A failed Transcribe job cannot leave a maker stuck in name_voice."""
     data, send, _ = bot
-    app._set_setup(100, "name_voice", lang="en")
+    app._set_setup(100, "name_voice", lang="en", job="ribbon-name-2")
     data.put_item(Item={"pk": "JOB#ribbon-name-2", "sk": "META",
                         "chatId": "100", "kind": "setup_name"})
     monkeypatch.setattr(transcript_app, "table", lambda: data)
@@ -223,3 +232,36 @@ def test_failed_setup_voice_requests_retry(bot, monkeypatch):
         "TranscriptionJobName": "ribbon-name-2", "TranscriptionJobStatus": "FAILED"}}, None)
     assert data.items[("CHAT#100", "SETUP")]["stage"] == "name"
     assert "shop name" in send.call_args.args[1]
+
+
+def test_ideas_then_voice_refinement_and_stale_button(bot):
+    data, send, _ = bot
+    app.brainstorm.side_effect = [("What do you enjoy?", []), ("Try these", ["Bakes & Co"]),
+                                  ("More playful?", ["Crumb Club", "Cookie Crew"])]
+    webhook(message("/start"))
+    assert "AI shop assistant" in send.call_args.args[1]
+    webhook(callback("lang:en"))
+    webhook(callback("ideas"))
+    webhook(message("I bake cookies"))
+    old = send.call_args.args[2][0][0]["callback_data"]
+    webhook(message(voice={"file_id": "more"}))
+    key = ("CHAT#100", "SETUP")
+    app.complete_name(100, "More playful", data.items[key]["job"])
+    assert app.brainstorm.call_args.args[1][-1]["user"] == "I bake cookies"
+    webhook(callback(old))
+    assert data.items[key]["stage"] == "name"
+    pick_first(send)
+    assert data.items[key]["name"] == "Crumb Club"
+    webhook(callback("rethink"))
+    assert data.items[key]["stage"] == "name"
+
+
+def test_model_outage_has_direct_name_path(bot):
+    data, send, _ = bot
+    app._set_setup(100, "name", lang="en")
+    app.brainstorm.side_effect = TimeoutError()
+    webhook(message("I have no clue"))
+    assert "/name" in send.call_args.args[1]
+    webhook(message("/name My Store"))
+    assert data.items[("CHAT#100", "SETUP")]["name"] == "My Store"
+    assert app.brainstorm.call_count == 1

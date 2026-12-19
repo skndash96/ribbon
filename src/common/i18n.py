@@ -2,9 +2,14 @@
 
 TEXT = {
     "en": {
-        "choose_language": "🎀 Welcome to Ribbon! Choose your language:",
-        "shop_name": "What is your shop name? Send it as text or a short voice note.",
-        "upi": "Send your UPI ID (for example, name@upi).",
+        "choose_language": "🎀 Hi, I’m Ribbon, your AI shop assistant!\n\nI can help you figure out what to sell, pick a name and set up your shop by voice or text. Already have a business? We can start there too.\n\nChoose your language:",
+        "shop_name": "What do you enjoy making? Tell me in a voice note or a message. If you already have a shop name, you can just send that.",
+        "ideas": "💡 Help me find an idea",
+        "brainstorm": "I’m not sure what to sell. Help me get started.",
+        "fallback": "I’m having trouble brainstorming right now. You could try a small batch of cookies, handmade cards or gift wrapping. Tell me what sounds fun, or send /name followed by your shop name.",
+        "upi": "Where should customers pay you? Send just your UPI ID (like name@upi), never a PIN or OTP.",
+        "rethink": "Try other names",
+        "confirm": "Tap a name to use it, or tell me what you’d change.",
         "ready": "Your shop is ready! Send a voice note or text about your products.",
         "received": "Got it! Catalog creation is coming soon.",
         "saved_voice": "Voice note received.",
@@ -19,8 +24,13 @@ TEXT = {
     },
     "hi": {
         "choose_language": "🎀 Ribbon में आपका स्वागत है! अपनी भाषा चुनें:",
-        "shop_name": "अपनी दुकान का नाम लिखें या छोटा वॉइस नोट भेजें।",
-        "upi": "अपनी UPI ID भेजें (जैसे name@upi)।",
+        "shop_name": "आपको क्या बनाना पसंद है? लिखें या वॉइस नोट भेजें। दुकान का नाम पहले से तय है तो सीधे नाम भी भेज सकते हैं।",
+        "ideas": "💡 कुछ आइडिया बताओ",
+        "brainstorm": "मुझे समझ नहीं आ रहा कि क्या बेचूँ। शुरुआत कैसे करूँ?",
+        "fallback": "अभी मुझे नए आइडिया सोचने में दिक्कत हो रही है। कुकीज़, हाथ से बने कार्ड या गिफ़्ट पैकिंग कैसी रहेगी? अपनी पसंद बताएं या /name के बाद दुकान का नाम लिखें।",
+        "upi": "ग्राहक आपको पैसे कहाँ भेजें? सिर्फ़ अपनी UPI ID भेजें (जैसे name@upi), PIN या OTP कभी नहीं।",
+        "rethink": "कुछ और नाम सोचें",
+        "confirm": "नाम चुनने के लिए उस पर टैप करें या बताएं कि क्या बदलना है।",
         "ready": "आपकी दुकान तैयार है! अपने प्रोडक्ट के बारे में बोलें या लिखें।",
         "received": "समझ गया! कैटलॉग जल्द तैयार होगा।",
         "saved_voice": "वॉइस नोट मिल गया।",

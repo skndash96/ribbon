@@ -20,12 +20,12 @@ def lambda_handler(event, context):
         return {"status": "ignored"}
     chat_id = record["chatId"]
     if detail.get("TranscriptionJobStatus") == "FAILED":
-        complete_name(chat_id, "")
+        complete_name(chat_id, "", job)
         return {"status": "failed"}
     if detail.get("TranscriptionJobStatus") != "COMPLETED":
         return {"status": "ignored"}
     response = boto3.client("s3").get_object(Bucket=bucket_name(), Key=f"transcripts/{job}.json")
     transcript = json.load(response["Body"])
     results = transcript.get("results", {}).get("transcripts", [])
-    complete_name(chat_id, results[0].get("transcript", "") if results else "")
+    complete_name(chat_id, results[0].get("transcript", "") if results else "", job)
     return {"status": "completed"}

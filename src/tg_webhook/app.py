@@ -15,6 +15,7 @@ from boto3.dynamodb.conditions import Key
 from botocore.exceptions import ClientError
 
 from common import tg
+from common.bedrock import brainstorm
 from common.aws import bucket_name, get_param, get_param_or_default, table
 from common.i18n import msg
 
@@ -30,7 +31,8 @@ def _chat_key(chat_id):
 
 def _setup(chat_id):
     """Fetch the maker's current setup step."""
-    return table().get_item(Key={"pk": _chat_key(chat_id), "sk": "SETUP"}).get("Item")
+    item = table().get_item(Key={"pk": _chat_key(chat_id), "sk": "SETUP"}, ConsistentRead=True).get("Item")
+    return item if item and item["ttl"] > time.time() else None
 
 
 def _set_setup(chat_id, stage, **fields):
@@ -111,9 +113,9 @@ def _start(chat_id):
         return
     setup = _setup(chat_id)
     if setup and setup["stage"] == "upi":
-        tg.send_message(chat_id, msg(setup["lang"], "upi"))
+        _ask_upi(chat_id, setup["lang"], setup["name"])
     elif setup and setup["stage"] in {"name", "name_voice"}:
-        tg.send_message(chat_id, msg(setup["lang"], "shop_name"))
+        _show_chat(chat_id, setup)
     else:
         _set_setup(chat_id, "language")
         keyboard = [[{"text": label, "callback_data": f"lang:{code}"}]
@@ -133,9 +135,8 @@ def _save_media(chat_id, profile, kind, file_id, content_type):
     return key
 
 
-def _begin_name_transcription(chat_id, key, lang):
+def _begin_name_transcription(chat_id, key, lang, job):
     """Asynchronously transcribe a voice shop name during setup."""
-    job = f"ribbon-name-{uuid.uuid4().hex}"
     table().put_item(Item={"pk": f"JOB#{job}", "sk": "META", "chatId": str(chat_id),
                            "kind": "setup_name", "ttl": int(time.time()) + 86400})
     language = {"hi": "hi-IN", "en": "en-IN", "ta": "ta-IN", "te": "te-IN",
@@ -146,18 +147,59 @@ def _begin_name_transcription(chat_id, key, lang):
         OutputBucketName=bucket_name(), OutputKey=f"transcripts/{job}.json")
 
 
-def complete_name(chat_id, text):
-    """Move setup to UPI after a name transcription is received."""
+def _show_chat(chat_id, setup):
+    """Resume the last exchange with buttons bound to this turn."""
+    lang = setup["lang"]
+    history = setup.get("history", [])
+    last = history[-1] if history else {}
+    reply = tg.escape(last.get("reply", msg(lang, "shop_name")))
+    keyboard = [[{"text": name, "callback_data": f"pick:{setup['turn']}:{i}"}]
+                for i, name in enumerate(last.get("names", []))]
+    if keyboard:
+        reply += "\n\n" + msg(lang, "confirm")
+    elif not history:
+        keyboard = [[{"text": msg(lang, "ideas"), "callback_data": "ideas"}]]
+    tg.send_message(chat_id, reply, keyboard)
+
+
+def _ask_upi(chat_id, lang, name):
+    """Keep payment details outside the model conversation."""
+    tg.send_message(chat_id, f"<b>{tg.escape(name)}</b>\n{msg(lang, 'upi')}",
+                    [[{"text": msg(lang, "rethink"), "callback_data": "rethink"}]])
+
+
+def _choose(chat_id, setup, name):
+    """Only an explicit selection or /name advances setup."""
+    _set_setup(chat_id, "upi", lang=setup["lang"], name=name, history=setup.get("history", []))
+    _ask_upi(chat_id, setup["lang"], name)
+
+
+def _chat(chat_id, setup, text):
+    """Share bounded conversational memory across voice and typed turns."""
+    lang, history = setup["lang"], setup.get("history", [])
+    text = text.strip()[:600]
+    if not text or "@" in text:
+        tg.send_message(chat_id, msg(lang, "shop_name"))
+        return
+    try:
+        reply, names = brainstorm(LANGUAGES[lang], history, text, text == msg(lang, "brainstorm"))
+    except Exception as exc:
+        LOG.warning("Shop brainstorming unavailable (%s)", type(exc).__name__)
+        reply, names = msg(lang, "fallback"), []
+    state = {"lang": lang, "turn": uuid.uuid4().hex[:10],
+             "history": history[-4:] + [{"user": text, "reply": reply, "names": names}]}
+    _set_setup(chat_id, "name", **state)
+    _show_chat(chat_id, state)
+
+
+def complete_name(chat_id, text, job=None):
+    """Feed the latest voice note into the same conversation as text."""
     setup = _setup(chat_id)
-    if not setup or setup["stage"] != "name_voice":
+    if not setup or setup["stage"] != "name_voice" or setup.get("job") != job:
         return
-    name = text.strip()[:80]
-    if not name:
-        _set_setup(chat_id, "name", lang=setup["lang"])
-        tg.send_message(chat_id, msg(setup["lang"], "shop_name"))
-        return
-    _set_setup(chat_id, "upi", lang=setup["lang"], name=name)
-    tg.send_message(chat_id, f"<b>{tg.escape(name)}</b>\n{msg(setup['lang'], 'upi')}")
+    _set_setup(chat_id, "name", lang=setup["lang"], history=setup.get("history", []),
+               turn=setup.get("turn", ""))
+    _chat(chat_id, setup, text)
 
 
 def _text(chat_id, text, profile):
@@ -169,12 +211,7 @@ def _text(chat_id, text, profile):
     if not setup:
         _start(chat_id)
     elif setup["stage"] in {"name", "name_voice"}:
-        name = text.strip()[:80]
-        if not name:
-            tg.send_message(chat_id, msg(setup["lang"], "shop_name"))
-            return
-        _set_setup(chat_id, "upi", lang=setup["lang"], name=name)
-        tg.send_message(chat_id, msg(setup["lang"], "upi"))
+        _chat(chat_id, setup, text)
     elif setup["stage"] == "upi":
         upi = text.strip()
         if not UPI_RE.fullmatch(upi):
@@ -196,15 +233,25 @@ def _callback(callback):
     """Always answer button taps, even stale or unexpected ones."""
     data = callback.get("data", "")
     chat_id = callback["message"]["chat"]["id"]
-    try:
-        if data.startswith("lang:"):
-            lang = data[5:]
-            setup = _setup(chat_id)
-            if lang in LANGUAGES and setup and setup["stage"] == "language" and not _profile(chat_id):
-                _set_setup(chat_id, "name", lang=lang)
-                tg.send_message(chat_id, msg(lang, "shop_name"))
-    finally:
-        tg.answer_callback(callback["id"])
+    tg.answer_callback(callback["id"])
+    setup = _setup(chat_id)
+    if not setup or _profile(chat_id):
+        return
+    if data.startswith("lang:") and setup["stage"] == "language" and data[5:] in LANGUAGES:
+        _set_setup(chat_id, "name", lang=data[5:])
+        _show_chat(chat_id, {"lang": data[5:]})
+    elif data == "rethink" and setup["stage"] == "upi":
+        _set_setup(chat_id, "name", lang=setup["lang"], history=setup.get("history", []),
+                   turn=uuid.uuid4().hex[:10])
+        tg.send_message(chat_id, msg(setup["lang"], "shop_name"))
+    elif setup["stage"] == "name":
+        if data == "ideas":
+            _chat(chat_id, setup, msg(setup["lang"], "brainstorm"))
+        elif data.startswith("pick:") and setup.get("history"):
+            for i, name in enumerate(setup["history"][-1]["names"]):
+                if data == f"pick:{setup['turn']}:{i}":
+                    _choose(chat_id, setup, name)
+                    break
 
 
 def _message(message):
@@ -219,7 +266,13 @@ def _message(message):
         return
     profile = _profile(chat_id)
     setup = None if profile else _setup(chat_id)
-    if profile and text in {"/welcome", "/avatar"}:
+    if setup and setup["stage"] in {"name", "name_voice"} and text.startswith("/name "):
+        name = text[6:].strip()
+        if 0 < len(name) <= 80 and name.isprintable() and "@" not in name:
+            _choose(chat_id, setup, name)
+        else:
+            _show_chat(chat_id, setup)
+    elif profile and text in {"/welcome", "/avatar"}:
         _set_setup(chat_id, text[1:], lang=profile["lang"])
         tg.send_message(chat_id, msg(profile["lang"], "welcome_next" if text == "/welcome" else "avatar_next"))
     elif "voice" in message:
@@ -236,8 +289,10 @@ def _message(message):
                 tg.send_message(chat_id, msg(profile["lang"], "saved_voice"))
         elif setup and setup["stage"] in {"name", "name_voice"}:
             key = _save_media(chat_id, None, "voice", message["voice"]["file_id"], "audio/ogg")
-            _set_setup(chat_id, "name_voice", lang=setup["lang"])
-            _begin_name_transcription(chat_id, key, setup["lang"])
+            job = f"ribbon-name-{uuid.uuid4().hex}"
+            _set_setup(chat_id, "name_voice", lang=setup["lang"], job=job,
+                       history=setup.get("history", []), turn=setup.get("turn", ""))
+            _begin_name_transcription(chat_id, key, setup["lang"], job)
             tg.send_message(chat_id, msg(setup["lang"], "saved_voice"))
         else:
             _start(chat_id)

@@ -100,6 +100,12 @@ Resources:
                 - !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/ribbon/telegram_token
                 - !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/ribbon/telegram_secret
                 - !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/ribbon/web_url
+                - !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/ribbon/model_id
+            - Effect: Allow
+              Action: [bedrock:InvokeModel]
+              Resource:
+                - arn:aws:bedrock:*::foundation-model/amazon.nova-*
+                - !Sub arn:aws:bedrock:ap-south-1:${AWS::AccountId}:inference-profile/apac.amazon.nova-*
             - Effect: Allow
               Action: [dynamodb:Query]
               Resource: !Sub ${RibbonTable.Arn}/index/GSI1
