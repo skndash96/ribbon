@@ -1,0 +1,7 @@
+{
+  "Comment": "Phase 1 placeholder; Phase 4 adds human-in-the-loop order handling.",
+  "StartAt": "PendingImplementation",
+  "States": {
+    "PendingImplementation": {"Type": "Succeed"}
+  }
+}

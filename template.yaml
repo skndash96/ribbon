@@ -1,0 +1,179 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Ribbon voice-run order desk
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Architectures: [x86_64]
+    CodeUri: src/
+    MemorySize: 256
+    Timeout: 15
+    Environment:
+      Variables:
+        TABLE: !Ref RibbonTable
+        BUCKET: !Ref MediaBucket
+        STATE_MACHINE_ARN: !Ref OrderFlow
+        TG_TOKEN_PARAM: /ribbon/telegram_token
+        TG_SECRET_PARAM: /ribbon/telegram_secret
+        MODEL_ID_PARAM: /ribbon/model_id
+        WEB_URL_PARAM: /ribbon/web_url
+
+Resources:
+  RibbonApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration:
+        AllowOrigins: ['*']
+        AllowHeaders: ['content-type', 'x-telegram-bot-api-secret-token']
+        AllowMethods: [GET, POST, OPTIONS]
+        MaxAge: 600
+
+  LiveStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref RibbonApi
+      StageName: live
+      AutoDeploy: true
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 50
+        ThrottlingRateLimit: 20
+
+  RibbonTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - {AttributeName: pk, AttributeType: S}
+        - {AttributeName: sk, AttributeType: S}
+        - {AttributeName: gsi1pk, AttributeType: S}
+        - {AttributeName: gsi1sk, AttributeType: S}
+      KeySchema:
+        - {AttributeName: pk, KeyType: HASH}
+        - {AttributeName: sk, KeyType: RANGE}
+      GlobalSecondaryIndexes:
+        - IndexName: GSI1
+          KeySchema:
+            - {AttributeName: gsi1pk, KeyType: HASH}
+            - {AttributeName: gsi1sk, KeyType: RANGE}
+          Projection: {ProjectionType: ALL}
+      TimeToLiveSpecification: {AttributeName: ttl, Enabled: true}
+      PointInTimeRecoverySpecification: {PointInTimeRecoveryEnabled: true}
+
+  MediaBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}
+      CorsConfiguration:
+        CorsRules:
+          - AllowedOrigins: ['*']
+            AllowedMethods: [GET, PUT, POST]
+            AllowedHeaders: ['*']
+            MaxAge: 600
+      LifecycleConfiguration:
+        Rules:
+          - {Id: TemporaryProofs, Status: Enabled, Prefix: 'proofs/', ExpirationInDays: 30}
+          - {Id: TemporaryTranscripts, Status: Enabled, Prefix: 'transcripts/', ExpirationInDays: 30}
+          - {Id: TemporaryVoice, Status: Enabled, Prefix: 'media/voice/', ExpirationInDays: 30}
+
+  TgWebhookFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: tg_webhook.app.lambda_handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [ssm:GetParameter]
+              Resource:
+                - !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/ribbon/telegram_token
+                - !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/ribbon/telegram_secret
+                - !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/ribbon/web_url
+            - Effect: Allow
+              Action: [dynamodb:Query]
+              Resource: !Sub ${RibbonTable.Arn}/index/GSI1
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:TransactWriteItems]
+              Resource: !GetAtt RibbonTable.Arn
+            - Effect: Allow
+              Action: [s3:PutObject]
+              Resource: !Sub ${MediaBucket.Arn}/media/*
+      Events:
+        Telegram:
+          Type: HttpApi
+          Properties: {ApiId: !Ref RibbonApi, Path: /tg, Method: POST}
+
+  StoreApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: store_api.app.lambda_handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:TransactWriteItems]
+              Resource: !GetAtt RibbonTable.Arn
+            - Effect: Allow
+              Action: [s3:GetObject, s3:PutObject]
+              Resource: !Sub ${MediaBucket.Arn}/*
+            - Effect: Allow
+              Action: [states:StartExecution, states:SendTaskSuccess]
+              Resource: !Ref OrderFlow
+      Events:
+        Health: {Type: HttpApi, Properties: {ApiId: !Ref RibbonApi, Path: /health, Method: GET}}
+        StoreRoot: {Type: HttpApi, Properties: {ApiId: !Ref RibbonApi, Path: /store, Method: GET}}
+        StoreGet: {Type: HttpApi, Properties: {ApiId: !Ref RibbonApi, Path: '/store/{proxy+}', Method: GET}}
+        StorePost: {Type: HttpApi, Properties: {ApiId: !Ref RibbonApi, Path: '/store/{proxy+}', Method: POST}}
+
+  OnTranscriptFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: on_transcript.app.lambda_handler
+      Timeout: 60
+      MemorySize: 512
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [ssm:GetParameter]
+              Resource:
+                - !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/ribbon/model_id
+                - !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/ribbon/telegram_token
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:Query]
+              Resource: !GetAtt RibbonTable.Arn
+            - Effect: Allow
+              Action: [s3:GetObject]
+              Resource: !Sub ${MediaBucket.Arn}/*
+            - Effect: Allow
+              Action: [bedrock:InvokeModel]
+              Resource:
+                - arn:aws:bedrock:*::foundation-model/amazon.nova-*
+                - !Sub arn:aws:bedrock:ap-south-1:${AWS::AccountId}:inference-profile/apac.amazon.nova-*
+      Events:
+        TranscribeEvent:
+          Type: EventBridgeRule
+          Properties:
+            Pattern:
+              source: [aws.transcribe]
+              detail-type: [Transcribe Job State Change]
+              detail:
+                TranscriptionJobStatus: [COMPLETED, FAILED]
+
+  OrderFlow:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Type: STANDARD
+      DefinitionUri: statemachine/order_flow.asl.json
+      Policies: []
+
+Outputs:
+  ApiUrl:
+    Description: Throttled HTTP API base URL (no trailing slash)
+    Value: !Sub https://${RibbonApi}.execute-api.${AWS::Region}.amazonaws.com/live
+  TableName: {Value: !Ref RibbonTable}
+  BucketName: {Value: !Ref MediaBucket}
