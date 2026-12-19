@@ -108,7 +108,12 @@ Resources:
               Resource: !GetAtt RibbonTable.Arn
             - Effect: Allow
               Action: [s3:PutObject]
-              Resource: !Sub ${MediaBucket.Arn}/media/*
+              Resource:
+                - !Sub ${MediaBucket.Arn}/media/*
+                - !Sub ${MediaBucket.Arn}/transcripts/ribbon-name-*.json
+            - Effect: Allow
+              Action: [s3:GetObject]
+              Resource: !Sub ${MediaBucket.Arn}/media/voice/pending-*/*.ogg
             - Effect: Allow
               Action: [transcribe:StartTranscriptionJob]
               Resource: !Sub arn:aws:transcribe:${AWS::Region}:${AWS::AccountId}:transcription-job/ribbon-name-*

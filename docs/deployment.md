@@ -15,3 +15,20 @@
 5. Optionally set `/ribbon/web_url` to the hosted storefront URL.
 
 The `ApiUrl` output includes the throttled `/live` stage. Do not remove that stage from the webhook URL.
+
+## Service checks and account readiness
+
+Run `AWS_DEFAULT_REGION=ap-south-1 .venv/bin/python scripts/check_services.py` after
+setting `/ribbon/model_id`. The local development dependencies include
+`botocore[crt]` for AWS CLI login-based credentials. An AWS account still
+under verification may list Bedrock models but deny Converse calls; account
+verification must complete before catalog extraction can work.
+
+The Telegram token should be entered locally, not sent in chat or committed:
+
+```sh
+read -rsp 'Telegram bot token: ' TG_TOKEN; echo
+aws ssm put-parameter --region ap-south-1 --name /ribbon/telegram_token \
+  --type SecureString --value "$TG_TOKEN" --overwrite
+unset TG_TOKEN
+```
