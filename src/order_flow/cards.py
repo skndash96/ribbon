@@ -121,6 +121,7 @@ def notify(profile, order, *, photo=False, fresh=False):
         table().update_item(
             Key=dict(pk=order["pk"], sk=order["sk"]),
             UpdateExpression="SET telegramMessageId=:id, photoCard=:photo",
+            ConditionExpression="attribute_exists(pk)",
             ExpressionAttributeValues={":id": result["message_id"], ":photo": sent_photo},
         )
         if photo and mid and not order.get("photoCard"):

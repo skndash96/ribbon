@@ -18,7 +18,7 @@ from common import tg, desk
 from common.bedrock import brainstorm
 from common.aws import bucket_name, get_param, get_param_or_default, table
 from common.i18n import msg
-from tg_webhook import settings, orders
+from tg_webhook import settings, orders, reset
 from common import studio
 from common import conversation, guide
 
@@ -58,7 +58,14 @@ def _profile(chat_id):
         IndexName="GSI1", KeyConditionExpression=Key("gsi1pk").eq(_chat_key(chat_id)), Limit=1
     )
     if response.get("Items"):
-        return response["Items"][0]
+        # A deleted shop may briefly remain in GSI1 after a reset.
+        profile = (
+            table()
+            .get_item(Key={"pk": response["Items"][0]["pk"], "sk": "PROFILE"}, ConsistentRead=True)
+            .get("Item")
+        )
+        if profile and str(profile.get("chatId")) == str(chat_id):
+            return profile
     # A GSI is eventually consistent; consult the strongly consistent owner
     # immediately after account creation instead of offering another signup.
     owner = (
@@ -193,7 +200,8 @@ def _begin_name_transcription(chat_id, key, lang, job):
             "sk": "META",
             "chatId": str(chat_id),
             "kind": "setup_name",
-            "ttl": int(time.time()) + 86400,
+            "started": time.time_ns(),
+            "ttl": int(time.time()) + 31 * 86400,
         }
     )
     language = {
@@ -340,7 +348,8 @@ def catalog_voice(chat_id, profile, key, message_id):
             "messageId": message_id,
             "kind": "catalog",
             "maker": profile["pk"],
-            "ttl": int(time.time()) + 86400,
+            "started": time.time_ns(),
+            "ttl": int(time.time()) + 31 * 86400,
         }
     )
     boto3.client("transcribe").start_transcription_job(
@@ -362,6 +371,13 @@ def _callback(callback):
         callback.get("from", {}).get("id", chat_id) != chat_id
         or callback["message"]["chat"].get("type", "private") != "private"
     ):
+        return
+    state = table().get_item(Key=reset.key(chat_id), ConsistentRead=True).get("Item")
+    if reset.active(state):
+        return
+    if data.startswith("reset:"):
+        if callback.get("from", {}).get("id") == chat_id and not callback["from"].get("is_bot"):
+            return reset.tap(chat_id, state, data)
         return
     if data.startswith(("ord:", "bank:", "dash:", "cfg:", "promo:", "talk:", "tracking:")):
         profile = _profile(chat_id)
@@ -428,7 +444,19 @@ def _message(message):
         return
     chat_id = chat["id"]
     text = message.get("text", "")
-    if text == "/start" or text.startswith("/start "):
+    if message.get("from", {}).get("id", chat_id) != chat_id:
+        return
+    state = table().get_item(Key=reset.key(chat_id), ConsistentRead=True).get("Item")
+    if text in ("/reset", "RESET", "/restart") and (
+        message.get("from", {}).get("id") != chat_id
+        or message.get("forward_origin")
+        or message.get("forward_date")
+        or message.get("from", {}).get("is_bot")
+    ):
+        return
+    if reset.handle(chat_id, state, text):
+        return
+    if text in ("/start", "/restart") or text.startswith("/start "):
         _start(chat_id)
         return
     profile = _profile(chat_id)

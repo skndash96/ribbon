@@ -88,8 +88,13 @@ Resources:
     Properties:
       FunctionName: !Sub ${AWS::StackName}-tg-webhook
       Handler: tg_webhook.app.lambda_handler
+      Environment:
+        Variables:
+          RESET_FUNCTION: !Ref ResetFunction
       Timeout: 60
       Policies:
+        - LambdaInvokePolicy:
+            FunctionName: !Ref ResetFunction
         - LambdaInvokePolicy:
             FunctionName: !Ref MarketingFunction
         - Statement:
@@ -316,6 +321,44 @@ Resources:
             FunctionName: !Ref OrderWorker
         - LambdaInvokePolicy:
             FunctionName: !Ref PaymentAnalyzer
+
+  ResetFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: tg_webhook.erase.lambda_handler
+      Timeout: 300
+      MemorySize: 512
+      Environment:
+        Variables:
+          STATE_MACHINE_ARN: !Ref OrderFlow
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [ssm:GetParameter]
+              Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/ribbon/telegram_token
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:Scan, dynamodb:UpdateItem, dynamodb:DeleteItem, dynamodb:BatchWriteItem, dynamodb:ConditionCheckItem]
+              Resource: !GetAtt RibbonTable.Arn
+            - Effect: Allow
+              Action: [states:DescribeExecution, states:StopExecution]
+              Resource: !Sub arn:aws:states:${AWS::Region}:${AWS::AccountId}:execution:${OrderFlow.Name}:*
+            - Effect: Allow
+              Action: [s3:ListBucket]
+              Resource: !GetAtt MediaBucket.Arn
+              Condition:
+                StringLike:
+                  s3:prefix: ['media/voice/*','media/photos/*','media/welcome/*','media/avatars/*','marketing/*','proofs/*']
+            - Effect: Allow
+              Action: [s3:DeleteObject]
+              Resource:
+                - !Sub ${MediaBucket.Arn}/media/voice/*
+                - !Sub ${MediaBucket.Arn}/media/photos/*
+                - !Sub ${MediaBucket.Arn}/media/welcome/*
+                - !Sub ${MediaBucket.Arn}/media/avatars/*
+                - !Sub ${MediaBucket.Arn}/marketing/*
+                - !Sub ${MediaBucket.Arn}/proofs/*
+                - !Sub ${MediaBucket.Arn}/transcripts/ribbon-name-*.json
+                - !Sub ${MediaBucket.Arn}/transcripts/ribbon-catalog-*.json
 
   StoreHosting:
     Type: AWS::Amplify::App

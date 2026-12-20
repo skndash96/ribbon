@@ -162,6 +162,11 @@ def book(profile, rules, body):
         raise Problem(409, f"Maximum {cap} units per delivery day.")
     cap_key = f"CAP#{day}"
     ops = [
+        db.op(
+            "ConditionCheck",
+            dict(pk=pk, sk="PROFILE"),
+            "attribute_not_exists(resetting) AND attribute_exists(pk)",
+        ),
         db.op("ConditionCheck", dict(pk=pk, sk="RULES"), "rev=:v", {":v": rules["rev"]}),
         db.op(
             "Update",
@@ -362,19 +367,22 @@ def route(event):
         if not isinstance(body, dict):
             raise Problem(400, "Invalid request.")
     if oid:
+        profile = db.get(pk, "PROFILE")
+        if not profile or profile.get("resetting"):
+            raise Problem(404, "Order not found.")
         order = db.get(pk, "O#" + oid)
         if not order:
             raise Problem(404, "Order not found.")
         if method == "GET" and not action:
             result = status(order)
             if order["status"] == "AWAITING_PROOF":
-                result["payment"] = payment_data(db.get(pk, "PROFILE"), order)
+                result["payment"] = payment_data(profile, order)
             return 200, result
         if method == "POST" and action:
             return 200, proof(order, slug, action, body)
     else:
         profile = db.get(pk, "PROFILE")
-        if not profile or not profile.get("live"):
+        if not profile or not profile.get("live") or profile.get("resetting"):
             raise Problem(404, "This shop hasn’t published its catalog yet.")
         rules = {**DEFAULTS, **db.get(pk, "RULES")}
         if method == "GET" and not orders:

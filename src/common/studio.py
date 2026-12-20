@@ -15,7 +15,9 @@ INTENT = re.compile(
 def queue(chat, profile, action, text=""):
     if not profile.get("live"):
         return tg.send_message(chat, "Publish your first product before sharing your shop.")
-    event = dict(chat=str(chat), slug=profile["slug"], action=action, text=text[:600])
+    event = dict(
+        chat=str(chat), slug=profile["slug"], action=action, text=text[:600], started=time.time_ns()
+    )
     boto3.client("lambda").invoke(
         FunctionName="ribbon-marketing", InvocationType="Event", Payload=json.dumps(event).encode()
     )

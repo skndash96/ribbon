@@ -174,6 +174,8 @@ def evaluate(order, maker, fields, text, at):
 def lambda_handler(event, context):
     pk = "M#" + event["slug"]
     order = db.get(pk, "O#" + event["orderId"])
+    if not order:
+        return
     proof = event["proof"]
     if order["status"] == "AWAITING_PROOF":
         transition(order, "AWAITING_PROOF", "ANALYZING", proofKey=proof["key"], proofETag=proof["etag"])
@@ -197,12 +199,16 @@ def lambda_handler(event, context):
                     logging.warning("%s unavailable: %s", key, type(exc).__name__)
     except ClientError:
         logging.warning("Original upload unavailable")
+    current = db.get(pk, "PROFILE")
+    if not current or current.get("resetting"):
+        return
     report = evaluate(
         order, maker, results.get("vision") or {}, results.get("ocr", ""), datetime.now(IST)
     )
     table().update_item(
         Key=dict(pk=pk, sk=order["sk"]),
         UpdateExpression="SET precheck=:r",
+        ConditionExpression="attribute_exists(pk)",
         ExpressionAttributeValues={":r": report},
     )
     return report["color"]

@@ -24,12 +24,13 @@ def get(pk, sk):
     return plain(table().get_item(Key=dict(pk=pk, sk=sk), ConsistentRead=True).get("Item"))
 
 
-def rows(pk, prefix):
+def rows(pk, prefix=""):
     """Read a partition prefix, including all pages."""
     t = table()
-    args = dict(
-        KeyConditionExpression=Key("pk").eq(pk) & Key("sk").begins_with(prefix), ConsistentRead=True
-    )
+    condition = Key("pk").eq(pk)
+    if prefix:
+        condition &= Key("sk").begins_with(prefix)
+    args = dict(KeyConditionExpression=condition, ConsistentRead=True)
     while True:
         page = t.query(**args)
         yield from plain(page["Items"])

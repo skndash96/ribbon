@@ -51,4 +51,7 @@ def msg(lang, key):
     result = TEXT.get(lang, TEXT["en"]).get(key, TEXT["en"][key])
     if key == "catalog_help":
         result += "\n/settings · Shop preferences\n/summary · Dashboard and CSV\n/orders · Review orders\n/promote · Marketing studio\n/share · Shop card\n/campaigns · Saved designs"
+        result += (
+            "\n/restart · Clear this conversation, keep my shop\n/reset · Delete my shop and start over"
+        )
     return result

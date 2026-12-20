@@ -36,6 +36,10 @@ The catalog and checkout share integer-rupee pricing. Defaults shown on the init
 
 ## Managing a shop
 
+- `/restart` clears conversation state, unsaved drafts and temporary campaign previews while keeping the registered shop, products, orders and saved campaigns.
+- `/reset` in a private chat starts a five-minute deletion request. Tap **Reset everything**, then type `RESET` exactly. `/cancel` backs out before confirmation. After confirmation, the shop closes, order workflows stop, and Ribbon removes the maker and chat records, linked uploads, proofs and campaign files. No refunds are issued. Wait for the completion message, then use `/start`. If interrupted, `/reset` resumes the authorized cleanup.
+- Telegram history, links saved on customers’ devices, and AWS backup and execution-history retention are separate. Old transcripts without a remaining job record expire via the bucket lifecycle.
+
 - Ask “What do I sell?” to read the current catalog, or “Add images of your choice to my catalog” to preview sample pictures. Uploaded photos take priority; selected example photographs are labeled on the storefront. Products without matching sample photos can use illustrated covers.
 - Start with just a product name. Ribbon asks for missing details by text or voice. **Skip** leaves an optional answer out or keeps its displayed default; **Review defaults** jumps to the review card. **Walk me through the details** covers stock, description, sizes, discounts and first-shop delivery rules. The maker must still confirm the card.
 - You can ask a question while a draft is open. Drafts expire after ten minutes; `/cancel` clears pending input. Settings, promotions, order selection and CSV menus also accept text choices. Bank decisions still require a tap.

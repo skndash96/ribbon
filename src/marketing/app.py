@@ -275,6 +275,9 @@ def lambda_handler(event, context):
         or not profile.get("chatId")
     ):
         return
+    marker = db.get(f"CHAT#{chat}", "RESTART") or {}
+    if marker.get("at", 0) > event.get("started", 0):
+        return
     try:
         handle(chat, profile, event["action"], event.get("text", ""))
     except ValueError as exc:

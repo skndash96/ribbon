@@ -11,6 +11,8 @@ def lambda_handler(event, context):
     sk = "O#" + event["orderId"]
     order = db.get(pk, sk)
     profile = db.get(pk, "PROFILE")
+    if not profile or profile.get("resetting") or not order:
+        return
     action = event["action"]
     if action in ("proof", "dispatch"):
         field = "taskToken" if action == "proof" else "dispatchToken"

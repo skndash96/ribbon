@@ -20,6 +20,17 @@ def lambda_handler(event, context):
     if not record or record.get("kind") not in ("setup_name", "catalog"):
         return {"status": "ignored"}
     chat_id = record["chatId"]
+
+    def interrupted():
+        pk = f"CHAT#{chat_id}"
+        lock = table().get_item(Key=dict(pk=pk, sk="RESET"), ConsistentRead=True).get("Item", {})
+        marker = table().get_item(Key=dict(pk=pk, sk="RESTART"), ConsistentRead=True).get("Item", {})
+        return lock.get("stage") in ("queued", "working", "failed") or marker.get("at", 0) > record.get(
+            "started", 0
+        )
+
+    if interrupted():
+        return {"status": "ignored"}
     if detail.get("TranscriptionJobStatus") == "FAILED":
         if record["kind"] == "catalog":
             tg.send_message(chat_id, "I couldn't transcribe that. Please resend or type it.")
