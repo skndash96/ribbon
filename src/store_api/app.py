@@ -10,15 +10,16 @@ import re
 import time
 from collections import Counter
 from datetime import datetime, timezone, timedelta
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlencode
 from uuid import uuid4
 
 import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
-from common import db, tg
-from common.aws import bucket_name, table
+from common import db
+from common.aws import bucket_name
+from common.orders import ref, received, public_maker, tracking
 from common.catalog import DEFAULTS, effective_price, today
 
 
@@ -85,6 +86,7 @@ def storefront(profile, rules):
             item["originalPrice"] = p["price"]
         products.append(item)
     return dict(
+        **public_maker(profile),
         name=profile["name"],
         theme=profile["theme"],
         shopEmoji=profile["shopEmoji"],
@@ -210,6 +212,10 @@ def book(profile, rules, body):
         customer=customer,
         total=total,
         expectedPay=expected,
+        paymentStatus="PENDING",
+        amountReceived=0,
+        upiVpa=profile["upiVpa"],
+        payeeName=profile.get("payeeName") or profile["name"],
         createdAt=now,
         status="AWAITING_PROOF",
         statusHistory=[dict(status="AWAITING_PROOF", at=now)],
@@ -254,10 +260,20 @@ def receipt(profile, order):
     except ClientError as exc:
         if exc.response["Error"]["Code"] != "ExecutionAlreadyExists":
             raise
-    vpa = profile["upiVpa"]
-    link = urlencode(dict(pa=vpa, pn=profile["name"], am=order["expectedPay"], cu="INR", tn=order_id))
+    return payment_data(profile, order)
+
+
+def payment_data(profile, order):
+    vpa = order.get("upiVpa", profile["upiVpa"])
+    note = "Ribbon Order " + ref(order)
+    payee = order.get("payeeName") or profile.get("payeeName") or profile["name"]
+    link = urlencode(dict(pa=vpa, pn=payee, am=order["expectedPay"], cu="INR", tn=note, tr=ref(order)))
     return dict(
-        orderId=order_id,
+        orderId=order["orderId"],
+        displayOrderId=ref(order),
+        note=note,
+        payeeName=payee,
+        deliveryDate=order["deliveryDate"],
         total=order["total"],
         expectedPay=order["expectedPay"],
         upiLink="upi://pay?" + link,
@@ -292,48 +308,32 @@ def proof(order, slug, action, body):
         or not obj["Body"].read(8).startswith(sig)
     ):
         raise Problem(400, "Invalid screenshot.")
-    now = datetime.now(timezone.utc).isoformat()
-    table().update_item(
-        Key=dict(pk=order["pk"], sk=order["sk"]),
-        ConditionExpression="#s=:open",
-        UpdateExpression="SET #s=:next, proofKey=:k, proofETag=:etag, statusHistory=list_append(statusHistory,:entry)",
-        ExpressionAttributeNames={"#s": "status"},
-        ExpressionAttributeValues={
-            ":open": "AWAITING_PROOF",
-            ":next": "AWAITING_MAKER",
-            ":etag": obj["ETag"],
-            ":k": key,
-            ":entry": [dict(status="AWAITING_MAKER", at=now)],
-        },
-    )
-    maker = db.get(order["pk"], "PROFILE")
-    if maker.get("chatId"):
-        oid = order["orderId"]
-        summary = "\n".join(f"{i['qty']} × {tg.escape(i['name'])}" for i in order["items"])
-        try:
-            tg.send_message(
-                maker["chatId"],
-                f"🧾 Order {oid}\n{summary}\nDelivery: {order['deliveryDate']}\n"
-                f"Expected ₹{order['expectedPay']}. A screenshot is not proof. Check your bank first.",
-                [
-                    [
-                        dict(text="Money received", callback_data=f"bank:{oid}:ok"),
-                        dict(text="Not received", callback_data=f"bank:{oid}:no"),
-                    ]
-                ],
-            )
-        except Exception as exc:
-            logging.error("Maker alert failed (%s)", type(exc).__name__)
-    return {"status": "AWAITING_MAKER"}
+    if not order.get("taskToken"):
+        raise Problem(409, "Reservation starting. Retry in a few seconds.")
+    try:
+        boto3.client("stepfunctions").send_task_success(
+            taskToken=order["taskToken"], output=json.dumps({"key": key, "etag": obj["ETag"]})
+        )
+    except ClientError as exc:
+        if exc.response["Error"]["Code"] in ("TaskTimedOut", "InvalidToken", "TaskDoesNotExist"):
+            raise Problem(409, "Already submitted or expired. Check order status.")
+        raise
+    return {"status": "ANALYZING"}
 
 
 def status(order):
-    tracking = order.get("tracking")
-    if tracking:
-        value = tracking["value"]
-        valid = value.startswith("https://") and urlsplit(value).hostname
-        tracking = dict(type="link" if valid else "text", value=value)
-    return dict(status=order["status"], progress=order.get("statusHistory", []), tracking=tracking)
+    link = tracking(order["tracking"]["value"]) if order.get("tracking") else None
+    return dict(
+        status=order["status"],
+        progress=order.get("statusHistory", []),
+        tracking=link,
+        displayOrderId=ref(order),
+        total=order["total"],
+        expectedPay=order["expectedPay"],
+        amountReceived=received(order),
+        deliveryDate=order["deliveryDate"],
+        items=[{k: i[k] for k in ("name", "qty", "price")} for i in order["items"]],
+    )
 
 
 def route(event):
@@ -362,7 +362,10 @@ def route(event):
         if not order:
             raise Problem(404, "Order not found.")
         if method == "GET" and not action:
-            return 200, status(order)
+            result = status(order)
+            if order["status"] == "AWAITING_PROOF":
+                result["payment"] = payment_data(db.get(pk, "PROFILE"), order)
+            return 200, result
         if method == "POST" and action:
             return 200, proof(order, slug, action, body)
     else:

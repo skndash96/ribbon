@@ -20,14 +20,24 @@ flowchart LR
   Transcript --> AI
   AI --> Draft[Review in Telegram] --> DB[(DynamoDB)]
   Amplify --> Gateway --> API[Store API Lambda] --> DB
-  API --> SF[Step Functions] --> Expiry[Release abandoned holds]
+  API --> SF[Step Functions] --> Review[Textract + Bedrock pre-check]
+  Review --> Maker[Bank review in Telegram] --> Dispatch[Dispatch and tracking]
+  SF --> Expiry[Release abandoned holds]
   API --> S3
   API --> Telegram
 ```
 
 The catalog and checkout share integer-rupee pricing. Defaults shown on the initial draft are 20 units per day, no lead time, and a 100% advance. Cutoff dates are exclusive; discount end dates are inclusive. Stock is unlimited when absent. Checkout validates the catalog revision, reserves daily capacity and stock, and creates the order in one transaction. Retrying with the same request ID returns the same reservation. Abandoned orders expire after 24 hours. Rejection returns inventory; submitted proofs await a human bank check.
 
-**Current limits:** Automated payment OCR, duplicate-UTR checks, dispatch controls and `/summary` are Phase 5 work. The sample uses Polly audio. Real stores display the maker’s own uploaded audio and photos. The interface supports English and Hindi; maker-facing translations are partial. Transcripts and Bedrock suggestions may contain errors, so review before publishing.
+## Managing a shop
+
+- `/settings` controls the illustrated or uploaded avatar, greeting, voice, fulfilment, language, theme, UPI type, payee name and ordering rules. `/contact` publishes a business number for calls, WhatsApp or both only if enabled. Supplier fulfilment is manual.
+- Customers can return through **My orders** on the same browser, or copy the private tracking link. Anyone with the link can see order items and payment progress. Contact details of buyers, payment images and bank review notes stay off the status page.
+- The payment page offers a UPI app link, QR, copyable ID and a short order reference. After upload, Textract and Bedrock check the image and Ribbon looks for reused payment references. **Even a green result requires a bank check.** The maker has 12 hours to review a submitted screenshot before the reservation is released. Reconcile any late transfers directly.
+- `/orders` reopens Telegram order cards. Confirm or reject, start preparation, mark pickup or dispatch, add an optional tracking ID or HTTPS link, record a remaining balance and mark completion. WhatsApp buttons open a draft for manual sending.
+- `/summary` shows revenue, pending payments, balances, capacity, low stock and delivery queues. Export CSV for today, 7 days, 30 days or all orders (IST).
+
+The sample uses Polly audio. Real stores display the maker’s own uploaded audio and photos. The interface supports English and Hindi; maker-facing translations are partial.
 
 ## Development
 

@@ -1,4 +1,5 @@
 """Exercise the static storefront in Chromium without placing a real order."""
+
 import argparse
 from playwright.sync_api import sync_playwright
 
@@ -35,19 +36,43 @@ def check(base):
         page.fill("[name=phone]", "9000000000")
         page.fill("textarea", "Example address")
         page.locator("#order button").click()
-        page.wait_for_selector(".card")
+        page.wait_for_selector(".paybox")
         assert "₹325" in page.locator("main").inner_text()
         print("PASS audio, dates, product, bag, delivery form, 50% advance")
+        page.locator("[data-action=history]").click()
+        page.locator("dialog a").first.click()
+        page.wait_for_selector(".progress")
+        assert "Sample!" in page.locator(".saying").inner_text()
+        assert "₹325" in page.locator(".breakdown").inner_text()
+        page.route(
+            "**/store/smoke",
+            lambda route: route.fulfill(
+                json=dict(
+                    name="Shop",
+                    theme="craft-pastel",
+                    avatarId="knitter",
+                    shopEmoji="🧶",
+                    callNumber="919000000000",
+                )
+            ),
+        )
         page.locator("[data-action=lang]").click()
         assert page.locator("html").get_attribute("lang") == "hi"
-        for value, expected in (("javascript:alert(1)",0), ("https://example.org/track",1)):
-            page.route("**/store/smoke/orders/*",lambda route:route.fulfill(json={
-                "status":"OUT_FOR_DELIVERY","progress":[{"status":"PAID"}],
-                "tracking":{"type":"link","value":value}
-            }))
-            page.goto(base.rstrip("/")+"/status.html?slug=smoke&id="+"a"*32)
+        for value, expected in (("javascript:alert(1)", 0), ("https://example.org/track", 1)):
+            page.route(
+                "**/store/smoke/orders/*",
+                lambda route: route.fulfill(
+                    json={
+                        "status": "OUT_FOR_DELIVERY",
+                        "progress": [{"status": "PAID"}],
+                        "tracking": {"type": "link", "value": value},
+                    }
+                ),
+            )
+            page.goto(base.rstrip("/") + "/status.html?slug=smoke&id=" + "a" * 32)
             page.wait_for_selector(".progress")
-            assert page.locator("a.strong").count()==expected
+            assert page.locator("a.strong").count() == expected
+            assert page.locator('a[href="tel:+919000000000"]').count() == 1
             if not expected:
                 assert value in page.locator("main").inner_text()
             page.unroute("**/store/smoke/orders/*")
@@ -56,7 +81,7 @@ def check(base):
         browser.close()
 
 
-if __name__=="__main__":
-    parser=argparse.ArgumentParser()
-    parser.add_argument("url",nargs="?",default="http://127.0.0.1:8456")
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("url", nargs="?", default="http://127.0.0.1:8456")
     check(parser.parse_args().url)

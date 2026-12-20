@@ -31,6 +31,10 @@ class MemoryTable:
 
     def update_item(self, Key, ExpressionAttributeValues, **kwargs):
         key = (Key["pk"], Key["sk"])
+        if "ExpressionAttributeNames" in kwargs:
+            for alias,name in kwargs["ExpressionAttributeNames"].items():
+                self.items[key][name]=ExpressionAttributeValues[alias.replace("#k",":v")]
+            return
         field = "avatarKey" if "avatarKey" in kwargs["UpdateExpression"] else "welcomeVoiceKey"
         self.items[key][field] = ExpressionAttributeValues[":k"]
 
@@ -46,6 +50,7 @@ def bot(monkeypatch):
     send = Mock()
     answer = Mock()
     monkeypatch.setattr(app, "table", lambda: data)
+    monkeypatch.setattr(app.settings, "table", lambda: data)
     monkeypatch.setattr(app.tg, "send_message", send)
     monkeypatch.setattr(app.tg, "answer_callback", answer)
     monkeypatch.setattr(app, "get_param", lambda name: "webhook-secret")

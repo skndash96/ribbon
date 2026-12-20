@@ -48,4 +48,7 @@ TEXT = {
 
 def msg(lang, key):
     """Translate a message or fall back to English."""
-    return TEXT.get(lang, TEXT["en"]).get(key, TEXT["en"][key])
+    result=TEXT.get(lang, TEXT["en"]).get(key, TEXT["en"][key])
+    if key=="catalog_help":
+        result+="\n/settings · Shop preferences\n/summary · Dashboard and CSV\n/orders · Review orders"
+    return result

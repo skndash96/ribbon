@@ -2,6 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
+    <meta name="referrer" content="no-referrer" />
     <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
     <title>Ribbon · Order status</title>
     <link rel="icon" href="assets/bow.svg" />
@@ -17,6 +18,7 @@
       </nav>
     </header>
     <main><div class="skeleton" role="status">Checking your order…</div></main>
+    <dialog aria-labelledby="modalTitle"><div id="panel"></div></dialog>
     <div id="toast" role="status"></div>
   </body>
 </html>

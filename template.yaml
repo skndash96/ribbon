@@ -91,6 +91,12 @@ Resources:
       Policies:
         - Statement:
             - Effect: Allow
+              Action: [states:SendTaskSuccess]
+              Resource: '*'
+            - Effect: Allow
+              Action: [s3:GetObject]
+              Resource: !Sub ${MediaBucket.Arn}/proofs/*
+            - Effect: Allow
               Action: [lambda:InvokeFunction]
               Resource: !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-tg-webhook
             - Effect: Allow
@@ -155,8 +161,8 @@ Resources:
               Action: [states:StartExecution]
               Resource: !Ref OrderFlow
             - Effect: Allow
-              Action: [ssm:GetParameter]
-              Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/ribbon/telegram_token
+              Action: [states:SendTaskSuccess]
+              Resource: '*'
       Events:
         Health: {Type: HttpApi, Properties: {ApiId: !Ref RibbonApi, Path: /health, Method: GET}}
         StoreRoot: {Type: HttpApi, Properties: {ApiId: !Ref RibbonApi, Path: /store, Method: GET}}
@@ -209,16 +215,65 @@ Resources:
               Action: [dynamodb:GetItem, dynamodb:UpdateItem]
               Resource: !GetAtt RibbonTable.Arn
 
+  OrderWorker:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: order_flow.workflow.lambda_handler
+      Timeout: 55
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+              Resource: !GetAtt RibbonTable.Arn
+            - Effect: Allow
+              Action: [ssm:GetParameter]
+              Resource:
+                - !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/ribbon/telegram_token
+                - !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/ribbon/web_url
+            - Effect: Allow
+              Action: [s3:GetObject]
+              Resource: !Sub ${MediaBucket.Arn}/proofs/*
+  PaymentAnalyzer:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: order_flow.analyze_payment.lambda_handler
+      Timeout: 60
+      MemorySize: 512
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:UpdateItem, dynamodb:PutItem]
+              Resource: !GetAtt RibbonTable.Arn
+            - Effect: Allow
+              Action: [ssm:GetParameter]
+              Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/ribbon/model_id
+            - Effect: Allow
+              Action: [s3:GetObject]
+              Resource: !Sub ${MediaBucket.Arn}/proofs/*
+            - Effect: Allow
+              Action: [textract:DetectDocumentText]
+              Resource: '*'
+            - Effect: Allow
+              Action: [bedrock:InvokeModel]
+              Resource:
+                - arn:aws:bedrock:*::foundation-model/amazon.nova-*
+                - !Sub arn:aws:bedrock:ap-south-1:${AWS::AccountId}:inference-profile/apac.amazon.nova-*
+
   OrderFlow:
     Type: AWS::Serverless::StateMachine
     Properties:
       Type: STANDARD
       DefinitionUri: statemachine/order_flow.asl.json
       DefinitionSubstitutions:
-        ExpireArn: !GetAtt ExpireReservation.Arn
+        WorkerArn: !GetAtt OrderWorker.Arn
+        AnalyzerArn: !GetAtt PaymentAnalyzer.Arn
       Policies:
         - LambdaInvokePolicy:
             FunctionName: !Ref ExpireReservation
+        - LambdaInvokePolicy:
+            FunctionName: !Ref OrderWorker
+        - LambdaInvokePolicy:
+            FunctionName: !Ref PaymentAnalyzer
 
   StoreHosting:
     Type: AWS::Amplify::App

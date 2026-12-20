@@ -1,13 +1,110 @@
 {
-  "Comment": "Release an abandoned checkout after 24 hours. Submitted proofs stay reserved for bank review.",
-  "StartAt": "ReservationWindow",
+  "StartAt": "WaitForProof",
   "States": {
-    "ReservationWindow": { "Type": "Wait", "Seconds": 86400, "Next": "ExpireIfUnpaid" },
-    "ExpireIfUnpaid": {
+    "WaitForProof": {
       "Type": "Task",
-      "Resource": "${ExpireArn}",
-      "Retry": [{ "ErrorEquals": ["States.ALL"], "IntervalSeconds": 5, "MaxAttempts": 5, "BackoffRate": 2 }],
-      "End": true
+      "Resource": "arn:aws:states:::lambda:invoke.waitForTaskToken",
+      "Parameters": {
+        "FunctionName": "${WorkerArn}",
+        "Payload": {
+          "action": "proof",
+          "slug.$": "$.slug",
+          "orderId.$": "$.orderId",
+          "token.$": "$$.Task.Token"
+        }
+      },
+      "TimeoutSeconds": 86400,
+      "ResultPath": "$.proof",
+      "Next": "AnalyzePayment",
+      "Retry": [{ "ErrorEquals": ["States.TaskFailed"], "MaxAttempts": 3 }],
+      "Catch": [{ "ErrorEquals": ["States.Timeout"], "ResultPath": null, "Next": "ExpireOrder" }]
+    },
+    "AnalyzePayment": {
+      "Type": "Task",
+      "Resource": "${AnalyzerArn}",
+      "ResultPath": "$.color",
+      "Next": "AskMaker",
+      "Retry": [{ "ErrorEquals": ["States.ALL"], "MaxAttempts": 2, "IntervalSeconds": 3 }]
+    },
+    "AskMaker": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke.waitForTaskToken",
+      "Parameters": {
+        "FunctionName": "${WorkerArn}",
+        "Payload": {
+          "action": "review",
+          "slug.$": "$.slug",
+          "orderId.$": "$.orderId",
+          "token.$": "$$.Task.Token"
+        }
+      },
+      "TimeoutSeconds": 43200,
+      "ResultPath": "$.review",
+      "Next": "Decision",
+      "Retry": [{ "ErrorEquals": ["States.TaskFailed"], "MaxAttempts": 3 }],
+      "Catch": [{ "ErrorEquals": ["States.Timeout"], "ResultPath": null, "Next": "ReminderAndExpire" }]
+    },
+    "Decision": {
+      "Type": "Choice",
+      "Choices": [{ "Variable": "$.review.decision", "StringEquals": "paid", "Next": "MarkPaid" }],
+      "Default": "RejectOrder"
+    },
+    "MarkPaid": {
+      "Type": "Task",
+      "Resource": "${WorkerArn}",
+      "Parameters": { "action": "paid", "slug.$": "$.slug", "orderId.$": "$.orderId" },
+      "ResultPath": null,
+      "Next": "SendKitAndWaitForDispatch",
+      "Retry": [{ "ErrorEquals": ["States.ALL"], "MaxAttempts": 4 }]
+    },
+    "SendKitAndWaitForDispatch": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke.waitForTaskToken",
+      "Parameters": {
+        "FunctionName": "${WorkerArn}",
+        "Payload": {
+          "action": "dispatch",
+          "slug.$": "$.slug",
+          "orderId.$": "$.orderId",
+          "token.$": "$$.Task.Token"
+        }
+      },
+      "ResultPath": "$.dispatch",
+      "Next": "MarkDispatched",
+      "Retry": [{ "ErrorEquals": ["States.TaskFailed"], "MaxAttempts": 3 }]
+    },
+    "MarkDispatched": {
+      "Type": "Task",
+      "Resource": "${WorkerArn}",
+      "Parameters": {
+        "action": "sent",
+        "slug.$": "$.slug",
+        "orderId.$": "$.orderId",
+        "status.$": "$.dispatch.status"
+      },
+      "End": true,
+      "Retry": [{ "ErrorEquals": ["States.ALL"], "MaxAttempts": 4 }]
+    },
+    "RejectOrder": {
+      "Type": "Task",
+      "Resource": "${WorkerArn}",
+      "Parameters": { "action": "reject", "slug.$": "$.slug", "orderId.$": "$.orderId" },
+      "End": true,
+      "Retry": [{ "ErrorEquals": ["States.ALL"], "MaxAttempts": 4 }]
+    },
+    "ExpireOrder": {
+      "Type": "Task",
+      "Resource": "${WorkerArn}",
+      "Parameters": { "action": "expire", "slug.$": "$.slug", "orderId.$": "$.orderId" },
+      "End": true,
+      "Retry": [{ "ErrorEquals": ["States.ALL"], "MaxAttempts": 4 }]
+    },
+    "ReminderAndExpire": {
+      "Type": "Task",
+      "Resource": "${WorkerArn}",
+      "Parameters": { "action": "remind", "slug.$": "$.slug", "orderId.$": "$.orderId" },
+      "End": true,
+      "Retry": [{ "ErrorEquals": ["States.ALL"], "MaxAttempts": 4 }]
     }
   }
 }

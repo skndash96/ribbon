@@ -18,6 +18,7 @@ from common import tg, desk
 from common.bedrock import brainstorm
 from common.aws import bucket_name, get_param, get_param_or_default, table
 from common.i18n import msg
+from tg_webhook import settings, orders
 
 LOG = logging.getLogger(__name__)
 LANGUAGES = {"hi": "हिन्दी", "en": "English", "ta": "தமிழ்", "te": "తెలుగు", "mr": "मराठी", "bn": "বাংলা"}
@@ -96,6 +97,7 @@ def _create_profile(chat_id, setup, upi):
         "chatId": str(chat_id),
         "lang": setup["lang"],
         "upiVpa": upi,
+        "upiType": setup.get("upiType", "unknown"),
         "gsi1pk": _chat_key(chat_id),
         "gsi1sk": "PROFILE",
     }
@@ -224,8 +226,9 @@ def _ask_upi(chat_id, lang, name):
     """Keep payment details outside the model conversation."""
     tg.send_message(
         chat_id,
-        f"<b>{tg.escape(name)}</b>\n{msg(lang, 'upi')}",
-        [[{"text": msg(lang, "rethink"), "callback_data": "rethink"}]],
+        f"<b>{tg.escape(name)}</b>\nIs this a personal or merchant UPI account?\n{msg(lang, 'upi')}",
+        settings.buttons("upi:", settings.UPI)
+        + [[{"text": msg(lang, "rethink"), "callback_data": "rethink"}]],
     )
 
 
@@ -283,7 +286,16 @@ def _text(chat_id, text, profile):
             tg.send_message(chat_id, msg(setup["lang"], "invalid_upi"))
             return
         created = _create_profile(chat_id, setup, upi)
-        tg.send_message(chat_id, f"{msg(created['lang'], 'ready')}\n{tg.escape(_url(created['slug']))}")
+        tg.send_message(
+            chat_id,
+            f"{msg(created['lang'], 'ready')}\n{tg.escape(_url(created['slug']))}",
+            [
+                [
+                    dict(text="Personalize shop", callback_data="cfg:open:setup"),
+                    dict(text="Skip for now", callback_data="cfg:open:done"),
+                ]
+            ],
+        )
     else:
         tg.send_message(chat_id, msg("en", "choose_language"))
 
@@ -322,33 +334,22 @@ def _callback(callback):
     data = callback.get("data", "")
     chat_id = callback["message"]["chat"]["id"]
     tg.answer_callback(callback["id"])
-    match = re.fullmatch(r"bank:([0-9a-f]{32}):(ok|no)", data)
-    if match:
-        from common.db import get
-        from order_flow.finalize import transition
-
-        profile = _profile(chat_id)
-        if profile:
-            order = get(profile["pk"], "O#" + match[1])
-            result = "PAID" if match[2] == "ok" else "REJECTED"
-            if transition(order, "AWAITING_MAKER", result):
-                tg.edit_message_text(
-                    chat_id, callback["message"]["message_id"], f"Order {match[1]} · {result}"
-                )
-                if result == "PAID":
-                    c = order["customer"]
-                    tg.send_message(
-                        chat_id,
-                        "<pre>"
-                        + tg.escape(
-                            "\n".join(
-                                [c["name"], c["phone"], c["address"], order["deliveryDate"]]
-                                + [f"{i['qty']} × {i['name']}" for i in order["items"]]
-                            )
-                        )
-                        + "</pre>",
-                    )
+    if (
+        callback.get("from", {}).get("id", chat_id) != chat_id
+        or callback["message"]["chat"].get("type", "private") != "private"
+    ):
         return
+    if data.startswith(("ord:", "bank:", "dash:", "cfg:")):
+        profile = _profile(chat_id)
+        if not profile:
+            return
+        if data == "cfg:open:setup":
+            return settings.screen(chat_id, "fulfilment", True)
+        if data.startswith("cfg:"):
+            return settings.callback(chat_id, profile, _setup(chat_id), data)
+        if data.startswith("dash:"):
+            return orders.dashboard(chat_id, profile, data)
+        return orders.callback(chat_id, profile, data)
     if data.startswith(("c:", "q:")):
         profile = _profile(chat_id)
         if profile:
@@ -357,7 +358,17 @@ def _callback(callback):
     setup = _setup(chat_id)
     if not setup or _profile(chat_id):
         return
-    if data.startswith("lang:") and setup["stage"] == "language" and data[5:] in LANGUAGES:
+    if data.startswith("upi:") and setup["stage"] == "upi" and data[4:] in settings.UPI:
+        _set_setup(
+            chat_id,
+            "upi",
+            lang=setup["lang"],
+            name=setup["name"],
+            upiType=data[4:],
+            history=setup.get("history", []),
+        )
+        tg.send_message(chat_id, msg(setup["lang"], "upi"))
+    elif data.startswith("lang:") and setup["stage"] == "language" and data[5:] in LANGUAGES:
         _set_setup(chat_id, "name", lang=data[5:])
         _show_chat(chat_id, {"lang": data[5:]})
     elif data == "rethink" and setup["stage"] == "upi":
@@ -391,6 +402,32 @@ def _message(message):
         return
     profile = _profile(chat_id)
     setup = None if profile else _setup(chat_id)
+    if profile:
+        if text == "/cancel":
+            settings.clear(chat_id)
+            table().delete_item(Key=dict(pk=_chat_key(chat_id), sk="PENDING"))
+            return tg.send_message(chat_id, "Cancelled.")
+        if text == "/summary":
+            return orders.summary(chat_id, profile)
+        if text == "/orders":
+            return orders.listing(chat_id, profile, "all", 0)
+        if text in ("/settings", "/contact", "/avatar"):
+            settings.screen(
+                chat_id, {"/settings": "menu", "/contact": "contact", "/avatar": "avatar"}[text]
+            )
+            return
+        if not text.startswith("/"):
+            if text:
+                pending = (
+                    table()
+                    .get_item(Key=dict(pk=_chat_key(chat_id), sk="PENDING"), ConsistentRead=True)
+                    .get("Item")
+                )
+                if pending and pending["ttl"] > time.time() and pending.get("kind") == "tracking":
+                    return orders.add_tracking(chat_id, profile, pending, text)
+            setting = _setup(chat_id)
+            if setting and setting["stage"] == "config":
+                return settings.input_message(chat_id, profile, setting, message, _save_media, UPI_RE)
     if setup and setup["stage"] in {"name", "name_voice"} and text.startswith("/name "):
         name = text[6:].strip()
         if 0 < len(name) <= 80 and name.isprintable() and "@" not in name:
@@ -401,7 +438,7 @@ def _message(message):
         tg.send_message(chat_id, msg(profile["lang"], "catalog_help"))
     elif profile and text == "/stock":
         desk.stock(chat_id, profile)
-    elif profile and text in {"/welcome", "/avatar"}:
+    elif profile and text == "/welcome":
         _set_setup(chat_id, text[1:], lang=profile["lang"])
         tg.send_message(
             chat_id, msg(profile["lang"], "welcome_next" if text == "/welcome" else "avatar_next")

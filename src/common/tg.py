@@ -28,15 +28,24 @@ def _request(method, fields=None, file=None):
         boundary = uuid.uuid4().hex
         body = b""
         for key, value in (fields or {}).items():
-            body += f"--{boundary}\r\nContent-Disposition: form-data; name=\"{key}\"\r\n\r\n{value}\r\n".encode()
-        filename, content_type, payload = file
-        body += (f'--{boundary}\r\nContent-Disposition: form-data; name="{filename}"; filename="{filename}.bin"\r\n'
-                 f"Content-Type: {content_type}\r\n\r\n").encode() + payload + f"\r\n--{boundary}--\r\n".encode()
+            body += f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode()
+        field, content_type, payload, *names = file
+        filename = names[0] if names else field + ".bin"
+        body += (
+            (
+                f'--{boundary}\r\nContent-Disposition: form-data; name="{field}"; filename="{filename}"\r\n'
+                f"Content-Type: {content_type}\r\n\r\n"
+            ).encode()
+            + payload
+            + f"\r\n--{boundary}--\r\n".encode()
+        )
         headers = {"Content-Type": f"multipart/form-data; boundary={boundary}"}
     else:
         body = urllib.parse.urlencode(fields or {}).encode()
         headers = {"Content-Type": "application/x-www-form-urlencoded"}
-    with urllib.request.urlopen(urllib.request.Request(url, body, headers=headers), timeout=8) as response:
+    with urllib.request.urlopen(
+        urllib.request.Request(url, body, headers=headers), timeout=8
+    ) as response:
         result = json.load(response)
     if not result.get("ok"):
         raise RuntimeError("Telegram API request failed")
@@ -69,14 +78,46 @@ def answer_callback(callback_id, text=None):
 
 def send_audio(chat_id, audio_bytes, caption=None):
     """Upload an MP3 or Ogg audio clip as an audio message."""
-    return _request("sendAudio", {"chat_id": chat_id, "caption": caption or ""},
-                    ("audio", "audio/mpeg", audio_bytes))
+    return _request(
+        "sendAudio", {"chat_id": chat_id, "caption": caption or ""}, ("audio", "audio/mpeg", audio_bytes)
+    )
 
 
-def send_photo(chat_id, photo_bytes, caption=None):
+def send_photo(chat_id, photo_bytes, caption=None, keyboard=None):
     """Upload a photo to a Telegram chat."""
-    return _request("sendPhoto", {"chat_id": chat_id, "caption": caption or ""},
-                    ("photo", "image/jpeg", photo_bytes))
+    fields = {"chat_id": chat_id, "caption": caption or "", "parse_mode": "HTML"}
+    if keyboard:
+        fields["reply_markup"] = json.dumps({"inline_keyboard": keyboard})
+    png = photo_bytes.startswith(b"\x89PNG")
+    return _request(
+        "sendPhoto",
+        fields,
+        (
+            "photo",
+            "image/png" if png else "image/jpeg",
+            photo_bytes,
+            "payment.png" if png else "payment.jpg",
+        ),
+    )
+
+
+def send_csv(chat_id, data, filename):
+    """Send an in-memory UTF-8 spreadsheet only to its owner."""
+    return _request("sendDocument", {"chat_id": chat_id}, ("document", "text/csv", data, filename))
+
+
+def edit_caption(chat_id, message_id, caption, keyboard):
+    """Refresh buttons without reuploading the payment image."""
+    return _request(
+        "editMessageCaption",
+        dict(
+            chat_id=chat_id,
+            message_id=message_id,
+            caption=caption,
+            parse_mode="HTML",
+            reply_markup=json.dumps({"inline_keyboard": keyboard}),
+        ),
+    )
 
 
 def get_file_bytes(file_id):

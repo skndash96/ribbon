@@ -24,6 +24,14 @@ setting `/ribbon/model_id`. The local development dependencies include
 under verification may list Bedrock models but deny Converse calls; account
 verification must complete before catalog extraction can work.
 
+For Phase 5, choose a Converse model supporting images and tool use. Run
+`python scripts/tamper_test.py --synthetic` with AWS credentials and DejaVu Sans
+installed. This creates a test store with no Telegram recipient, uploads three
+clearly labelled test images, and exercises the deployed approval, dispatch,
+duplicate-reference and rejection flows. It uses billable AWS services.
+Use `python scripts/browser_smoke.py <WebUrl>` for the demo. Verify Telegram photo
+cards, CSV downloads and UPI app handoff separately on a phone.
+
 The Telegram token should be entered locally, not sent in chat or committed:
 
 ```sh

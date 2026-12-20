@@ -4,20 +4,41 @@ from datetime import datetime, timezone
 from common import db
 
 
-def transition(order, expected, result):
+def transition(order, expected, result, **fields):
     """Update order once, atomically returning inventory if necessary."""
     if not order or order["status"] != expected:
         return False
     pk = order["pk"]
+    if result in ("EXPIRED", "REJECTED"):
+        fields["paymentStatus"] = result
+    elif result == "PAID":
+        fields.setdefault("amountReceived", order["expectedPay"])
+        fields.setdefault(
+            "paymentStatus", "PAID" if fields["amountReceived"] == order["total"] else "PARTIALLY_PAID"
+        )
     history = [dict(status=result, at=datetime.now(timezone.utc).isoformat())]
+    values = {":new": result, ":old": expected, ":h": history}
+    names = {"#s": "status"}
+    updates = ["#s=:new", "statusHistory=list_append(statusHistory,:h)"]
+    for i, (name, value) in enumerate(fields.items()):
+        names[f"#f{i}"] = name
+        values[f":f{i}"] = value
+        updates.append(f"#f{i}=:f{i}")
     ops = [
         db.op(
             "Update",
             dict(pk=pk, sk=order["sk"]),
             "#s=:old",
-            {":new": result, ":old": expected, ":h": history},
-            "SET #s=:new, statusHistory=list_append(statusHistory,:h)",
-            {"#s": "status"},
+            values,
+            "SET "
+            + ", ".join(updates)
+            + " REMOVE "
+            + ", ".join(
+                k
+                for k in ("taskToken", "reviewToken", "dispatchToken")
+                if k not in fields and not (result == "PREPARING" and k == "dispatchToken")
+            ),
+            names,
         )
     ]
     if result in ("EXPIRED", "REJECTED"):
@@ -34,7 +55,7 @@ def transition(order, expected, result):
         )
         for line in order["items"]:
             sk = "P#" + line["id"]
-            if line["limited"] and db.get(pk, sk):
+            if line["limited"] and "stock" in (db.get(pk, sk) or {}):
                 ops.append(
                     db.op(
                         "Update",
