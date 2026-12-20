@@ -12,7 +12,7 @@
    ```
 
    Do not paste expanded commands or output into a ticket or commit; they may expose the bot token.
-5. Optionally set `/ribbon/web_url` to the hosted storefront URL.
+5. Run `.venv/bin/python scripts/publish_web.py` to upload the static site to the stack's Amplify `main` branch. It injects the deployed API base URL into the archive. After the job succeeds, set `/ribbon/web_url` (String) to the `WebUrl` stack output. Redeploy the site with the script after frontend changes; the branch uses manual ZIP deployments.
 
 The `ApiUrl` output includes the throttled `/live` stage. Do not remove that stage from the webhook URL.
 

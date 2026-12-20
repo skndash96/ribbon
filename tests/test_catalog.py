@@ -3,30 +3,29 @@
 from unittest.mock import Mock
 import boto3
 import pytest
-from moto import mock_aws
 from common import db, desk, extraction
 from common.catalog import changed, effective_price
 
 
-@pytest.fixture
-def shop(monkeypatch):
-    monkeypatch.setenv("TABLE", "shops")
-    monkeypatch.setenv("AWS_DEFAULT_REGION", "ap-south-1")
-    monkeypatch.setattr(desk.tg, "send_message", Mock())
-    monkeypatch.setattr(desk, "get_param_or_default", lambda *a: "https://store.example")
-    with mock_aws():
-        t = boto3.resource("dynamodb").create_table(
-            TableName="shops",
-            AttributeDefinitions=[dict(AttributeName=k, AttributeType="S") for k in ("pk", "sk")],
-            KeySchema=[
-                dict(AttributeName="pk", KeyType="HASH"),
-                dict(AttributeName="sk", KeyType="RANGE"),
-            ],
-            BillingMode="PAY_PER_REQUEST",
-        )
-        p = dict(pk="M#shop", sk="PROFILE", name="Shop", lang="en", upiVpa="shop@upi", slug="shop")
-        t.put_item(Item=p)
-        yield p
+def test_unsupported_model_defaults_do_not_become_prices():
+    output=extraction.grounded("save_catalog",dict(theme="festive-berry",shopEmoji="🎂",detectedLanguage="en",
+        items=[dict(name="Cake",stock=10,price=500)],rules=dict(cutoffDate="2026-12-20",dailyCapacity=10)),
+        "I sell cake")
+    assert output["items"]==[dict(name="Cake")]
+    assert not output["rules"]
+
+
+def test_quick_buttons_preview_then_apply(shop):
+    rows=publish(shop)
+    desk.stock(1,shop)
+    command=desk.tg.send_message.call_args.args[2][0][0]["callback_data"]
+    assert len(command.encode())<=64
+    desk.callback(1,shop,command)
+    assert desk.products(shop)==rows
+    click(shop,"apply")
+    assert sorted(p["stock"] for p in desk.products(shop))==[4,5]
+    desk.callback(1,shop,command)
+    assert not desk.recent(1,"DRAFT")
 
 
 def click(p, cmd):

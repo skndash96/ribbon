@@ -13,7 +13,6 @@ Globals:
       Variables:
         TABLE: !Ref RibbonTable
         BUCKET: !Ref MediaBucket
-        STATE_MACHINE_ARN: !Ref OrderFlow
         TG_TOKEN_PARAM: /ribbon/telegram_token
         TG_SECRET_PARAM: /ribbon/telegram_secret
         MODEL_ID_PARAM: /ribbon/model_id
@@ -137,6 +136,10 @@ Resources:
     Type: AWS::Serverless::Function
     Properties:
       Handler: store_api.app.lambda_handler
+      Timeout: 28
+      Environment:
+        Variables:
+          STATE_MACHINE_ARN: !Ref OrderFlow
       Policies:
         - Statement:
             - Effect: Allow
@@ -151,6 +154,9 @@ Resources:
             - Effect: Allow
               Action: [states:StartExecution]
               Resource: !Ref OrderFlow
+            - Effect: Allow
+              Action: [ssm:GetParameter]
+              Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/ribbon/telegram_token
       Events:
         Health: {Type: HttpApi, Properties: {ApiId: !Ref RibbonApi, Path: /health, Method: GET}}
         StoreRoot: {Type: HttpApi, Properties: {ApiId: !Ref RibbonApi, Path: /store, Method: GET}}
@@ -193,12 +199,26 @@ Resources:
               detail:
                 TranscriptionJobStatus: [COMPLETED, FAILED]
 
+  ExpireReservation:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: order_flow.finalize.lambda_handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+              Resource: !GetAtt RibbonTable.Arn
+
   OrderFlow:
     Type: AWS::Serverless::StateMachine
     Properties:
       Type: STANDARD
       DefinitionUri: statemachine/order_flow.asl.json
-      Policies: []
+      DefinitionSubstitutions:
+        ExpireArn: !GetAtt ExpireReservation.Arn
+      Policies:
+        - LambdaInvokePolicy:
+            FunctionName: !Ref ExpireReservation
 
   StoreHosting:
     Type: AWS::Amplify::App

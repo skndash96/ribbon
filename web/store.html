@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="theme-color" content="#fffbf5" />
+    <title>Ribbon · Store</title>
+    <link rel="icon" href="assets/bow.svg" />
+    <link rel="stylesheet" href="styles.css" />
+    <script defer src="config.js"></script>
+    <script defer src="assets/qrcode.min.js"></script>
+    <script defer src="app.js"></script>
+  </head>
+  <body>
+    <header>
+      <nav>
+        <a href="./" class="brand"><img src="assets/bow.svg" width="40" height="38" alt="" />ribbon</a>
+        <div id="tools"></div>
+      </nav>
+    </header>
+    <main><div class="skeleton" role="status">Opening shop…</div></main>
+    <footer></footer>
+    <aside id="dock"></aside>
+    <dialog aria-labelledby="modalTitle"><div id="panel"></div></dialog>
+    <div id="toast" role="status"></div>
+  </body>
+</html>

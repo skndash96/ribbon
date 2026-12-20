@@ -145,7 +145,8 @@ def _start(chat_id):
         tg.send_message(
             chat_id,
             f"{msg(profile['lang'], 'existing')}\n"
-            f"<b>{tg.escape(profile['name'])}</b>\n{tg.escape(_url(profile['slug']))}",
+            f"<b>{tg.escape(profile['name'])}</b>\n{tg.escape(_url(profile['slug']))}\n\n"
+            f"{msg(profile['lang'], 'catalog_help' if profile.get('live') else 'ready')}",
         )
         return
     setup = _setup(chat_id)
@@ -321,6 +322,33 @@ def _callback(callback):
     data = callback.get("data", "")
     chat_id = callback["message"]["chat"]["id"]
     tg.answer_callback(callback["id"])
+    match = re.fullmatch(r"bank:([0-9a-f]{32}):(ok|no)", data)
+    if match:
+        from common.db import get
+        from order_flow.finalize import transition
+
+        profile = _profile(chat_id)
+        if profile:
+            order = get(profile["pk"], "O#" + match[1])
+            result = "PAID" if match[2] == "ok" else "REJECTED"
+            if transition(order, "AWAITING_MAKER", result):
+                tg.edit_message_text(
+                    chat_id, callback["message"]["message_id"], f"Order {match[1]} · {result}"
+                )
+                if result == "PAID":
+                    c = order["customer"]
+                    tg.send_message(
+                        chat_id,
+                        "<pre>"
+                        + tg.escape(
+                            "\n".join(
+                                [c["name"], c["phone"], c["address"], order["deliveryDate"]]
+                                + [f"{i['qty']} × {i['name']}" for i in order["items"]]
+                            )
+                        )
+                        + "</pre>",
+                    )
+        return
     if data.startswith(("c:", "q:")):
         profile = _profile(chat_id)
         if profile:
@@ -369,6 +397,8 @@ def _message(message):
             _choose(chat_id, setup, name)
         else:
             _show_chat(chat_id, setup)
+    elif profile and text == "/help":
+        tg.send_message(chat_id, msg(profile["lang"], "catalog_help"))
     elif profile and text == "/stock":
         desk.stock(chat_id, profile)
     elif profile and text in {"/welcome", "/avatar"}:

@@ -1,7 +1,13 @@
 {
-  "Comment": "Phase 1 placeholder; Phase 4 adds human-in-the-loop order handling.",
-  "StartAt": "PendingImplementation",
+  "Comment": "Release an abandoned checkout after 24 hours. Submitted proofs stay reserved for bank review.",
+  "StartAt": "ReservationWindow",
   "States": {
-    "PendingImplementation": {"Type": "Succeed"}
+    "ReservationWindow": { "Type": "Wait", "Seconds": 86400, "Next": "ExpireIfUnpaid" },
+    "ExpireIfUnpaid": {
+      "Type": "Task",
+      "Resource": "${ExpireArn}",
+      "Retry": [{ "ErrorEquals": ["States.ALL"], "IntervalSeconds": 5, "MaxAttempts": 5, "BackoffRate": 2 }],
+      "End": true
+    }
   }
 }

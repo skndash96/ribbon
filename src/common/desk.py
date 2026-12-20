@@ -82,11 +82,25 @@ def preview(d):
             line = description(before) + "\n→ " + line
         if after and after.get("photoKey"):
             line += " 📷"
+        if after and not before and after.get("desc"):
+            line += "\n" + tg.escape(after["desc"])
         lines.append(line)
     old = d.get("oldRules", {})
     for key, value in d["rules"].items():
         if value != old.get(key):
-            lines.append(f"{key}: {tg.escape(old.get(key, '—'))} → {tg.escape(value)}")
+            label = {
+                "leadDays": "Lead time (days)",
+                "dailyCapacity": "Daily capacity",
+                "advancePercent": "Advance (%)",
+                "closedDates": "Closed dates",
+                "cutoffDate": "Order before",
+                "deliveryArea": "Delivery area",
+            }.get(key, key)
+
+            def display(v):
+                return tg.escape((", ".join(v) or "None") if isinstance(v, list) else v)
+
+            lines.append(f"{label}: {display(old.get(key, '—'))} → {display(value)}")
     if d.get("sold"):
         lines.append(f"Today: {d['used']} → {d['rules']['dailyCapacity']} booked")
     return f"{tg.escape(d['emoji'])} <b>{d['theme']}</b>\n\n" + "\n\n".join(lines)
@@ -154,6 +168,7 @@ def prepare(chat, profile, data, items, photo=None):
         theme=profile.get("theme", data.get("theme", "bakery-warm")),
         emoji=profile.get("shopEmoji", data.get("shopEmoji", "🛍️")),
     )
+    original_photo = photo
     for item in data.get("items", []):
         id_ = uid()
         row = dict(
@@ -166,6 +181,11 @@ def prepare(chat, profile, data, items, photo=None):
             active=True,
         )
         row.update({k: item[k] for k in ("price", "stock", "sizes") if k in item})
+        if "salePrice" in item or "discountPct" in item:
+            if "price" in row:
+                row = changed(row, {**item, "action": "set_discount"})
+            else:
+                raise ValueError("Send the regular price before applying a discount.")
         if photo and item.get("photo"):
             row["photoKey"] = photo
             photo = None
@@ -191,7 +211,7 @@ def prepare(chat, profile, data, items, photo=None):
                 raise ValueError("No products yet. Send a name and price first.")
             return choose_item(
                 chat,
-                dict(data=data, index=index, sourcePhoto=photo),
+                dict(data=data, index=index, sourcePhoto=original_photo),
                 "pick",
                 options,
                 "Which product did you mean by “" + tg.escape(a["target"]) + "”?",
@@ -245,7 +265,7 @@ def handle(chat, profile, text):
 def attach(chat, key):
     """Associate a photo sent after the product message with the open review."""
     d = recent(chat, "DRAFT")
-    if d and d["mode"] == "review" and d["changes"]:
+    if d and d["mode"] in ("review", "price") and d["changes"]:
         d["photo"] = key
         review(chat, d)
 
@@ -300,11 +320,14 @@ def commit(chat, profile, d):
     text = "✅ बदलाव सेव हो गए!" if profile["lang"] == "hi" else "✅ Saved!"
     if profile.get("live") or d["new"]:
         text += "\n" + tg.escape(base.rstrip("/") + "/store.html?slug=" + profile["slug"])
-        text += (
-            "\nLink activates shortly."
-            if "ribbon.example.com" in base
-            else "\nShare it on your WhatsApp status."
-        )
+        if "ribbon.example.com" in base:
+            text += "\nलिंक जल्द चालू होगा।" if profile["lang"] == "hi" else "\nLink activates shortly."
+        else:
+            text += (
+                "\nWhatsApp स्टेटस पर शेयर करें।"
+                if profile["lang"] == "hi"
+                else "\nShare it on your WhatsApp status."
+            )
     tg.send_message(chat, text)
 
 

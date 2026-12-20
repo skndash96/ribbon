@@ -1,8 +1,35 @@
 # Ribbon
 
-A voice-first order desk for home sellers. A maker talks to a Telegram bot to build a storefront; customers place orders subject to capacity and stock constraints. Payment screenshots are only pre-checked: the maker must confirm actual receipt in their bank app.
+A voice-first order desk for home sellers. A maker talks to a Telegram bot to build a storefront; customers place orders subject to capacity and stock constraints. **Screenshots are not proof of payment.** The maker checks their bank and manually confirms or rejects the order.
 
-## Phase 1–2 development
+## Try Ribbon
+
+- [Open the sample bakery](https://main.d38rapce59zmsw.amplifyapp.com/) — an interactive preview with sample data. This route never submits orders or payments.
+- [Open the maker bot](https://t.me/ribbon_chatbot) and send `/start`. Register a name and UPI ID. `/welcome` records a greeting; `/avatar` sets the shop portrait.
+- Send a photo with a caption or a voice note up to 60 seconds: “Chocolate cake ₹500 each, stock 8. Two days’ notice, 10 units a day, 50% advance.” Verify every field, correct prices or redo, then tap **Publish**. The bot returns your own shop link.
+- Use `/stock` for quick controls, or say “Chocolate cake ka stock 5 kar do” or “20 percent off chocolate cake until 25 December”. Only the latest review card works, for ten minutes. Delete and bulk disable require a second confirmation.
+- Customers choose an IST date, add items, enter their contact details, pay by UPI and send a JPG or PNG up to 5 MB. The status page refreshes every five seconds.
+
+## How it works
+
+```mermaid
+flowchart LR
+  Telegram --> Gateway[API Gateway] --> Bot[Webhook Lambda]
+  Bot --> S3 --> Transcribe --> EventBridge --> Transcript[Transcript Lambda]
+  Bot --> AI[Bedrock Converse]
+  Transcript --> AI
+  AI --> Draft[Review in Telegram] --> DB[(DynamoDB)]
+  Amplify --> Gateway --> API[Store API Lambda] --> DB
+  API --> SF[Step Functions] --> Expiry[Release abandoned holds]
+  API --> S3
+  API --> Telegram
+```
+
+The catalog and checkout share integer-rupee pricing. Defaults shown on the initial draft are 20 units per day, no lead time, and a 100% advance. Cutoff dates are exclusive; discount end dates are inclusive. Stock is unlimited when absent. Checkout validates the catalog revision, reserves daily capacity and stock, and creates the order in one transaction. Retrying with the same request ID returns the same reservation. Abandoned orders expire after 24 hours. Rejection returns inventory; submitted proofs await a human bank check.
+
+**Current limits:** Automated payment OCR, duplicate-UTR checks, dispatch controls and `/summary` are Phase 5 work. The sample uses Polly audio. Real stores display the maker’s own uploaded audio and photos. The interface supports English and Hindi; maker-facing translations are partial. Transcripts and Bedrock suggestions may contain errors, so review before publishing.
+
+## Development
 
 Requires Python 3.12, AWS SAM and an AWS account in `ap-south-1`.
 
@@ -14,11 +41,9 @@ sam validate --lint
 sam build
 ```
 
-Phase 2 supports secure Telegram webhook registration, language/shop name/UPI setup,
-Bedrock-assisted product and name brainstorming by text or voice (asynchronous Transcribe),
-media storage, and `/avatar` and
-`/welcome`. Catalog extraction, publishing, the storefront and payment flow are
-**not implemented yet**; product text and voice are only acknowledged.
+Serve `web/` directly with `python3 -m http.server 8456 --directory web`.
+For optional browser checks, install `playwright` and run `playwright install chromium`, then `python scripts/browser_smoke.py`.
+With AWS credentials, `python scripts/replay_message.py` and `python scripts/replay_transcript.py transcript.txt` call Bedrock without publishing. `python scripts/oversell_test.py` creates isolated synthetic test shops, reservations and Standard executions on the deployed stack.
 
 During signup, tap **Help me find an idea**, describe your interests, or give a
 shop name. Tap a suggested name to continue to UPI, or use `/name My Shop`
@@ -29,6 +54,7 @@ To deploy (requires credentials and explicit approval):
 
 ```sh
 sam deploy --guided --stack-name ribbon --region ap-south-1 --capabilities CAPABILITY_IAM
+.venv/bin/python scripts/publish_web.py
 ```
 
 Never commit Telegram credentials. Configure SSM parameters `/ribbon/telegram_token` and `/ribbon/telegram_secret` as SecureString, `/ribbon/model_id` as String, and optionally `/ribbon/web_url`. See `docs/deployment.md`.
