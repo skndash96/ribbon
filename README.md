@@ -70,9 +70,82 @@ Choose English, Hindi, or Hinglish, edit the caption, and download an HD image t
 | `/restart` | Clear the conversation and unsaved drafts while keeping your shop and orders. |
 | `/reset` | Permanently delete your shop and orders after two confirmations. This does not issue refunds or clear Telegram history. |
 
-## For developers
+## Architecture
 
-Ribbon uses Python 3.12 and AWS SAM. Amazon Transcribe turns voice notes into text, and Amazon Bedrock interprets requests. Lambda validates changes and calculates prices. DynamoDB transactions reserve inventory, while Step Functions coordinates payment review and reservation expiry.
+Sellers work in Telegram. Customers use a mobile storefront hosted on AWS Amplify. Both reach the same catalog and orders through Amazon API Gateway and AWS Lambda.
+
+```mermaid
+flowchart TB
+    Seller["Seller · Telegram"] -->|Webhook| API["Amazon API Gateway"]
+    Buyer["Customer · Browser"] -->|Loads storefront| Web["AWS Amplify"]
+    Buyer -->|Catalog, checkout and tracking| API
+    API -->|POST /tg| Bot["Telegram Lambda"]
+    API -->|/store routes| Store["Store API Lambda"]
+    Bot --> DB[("DynamoDB<br/>Shops, inventory and orders")]
+    Store --> DB
+    Bot --> Media[("Private S3<br/>Voice, photos and receipts")]
+    Buyer -->|Signed media URLs from Store API| Media
+    Store -->|Order reserved| Flow["AWS Step Functions<br/>Payment review and dispatch"]
+```
+
+### From a voice note to a published product
+
+Voice and text enter the same conversation once transcription finishes. Amazon Bedrock interprets the request. Ribbon validates the proposed changes and asks for missing details before the seller decides what goes live.
+
+```mermaid
+sequenceDiagram
+    actor Seller as Seller in Telegram
+    participant Bot as Ribbon Lambdas
+    participant Voice as Amazon Transcribe
+    participant Events as EventBridge
+    participant AI as Amazon Bedrock
+    participant DB as DynamoDB
+    alt Voice note
+        Seller->>Bot: Send a voice note
+        Bot->>Voice: Start transcription from private S3
+        Voice-->>Events: Job completed
+        Events-->>Bot: Resume with transcript from S3
+    else Text
+        Seller->>Bot: Send a message
+    end
+    Bot->>DB: Read catalog and current draft
+    Bot->>AI: Interpret request in context
+    AI-->>Bot: Proposed product details
+    opt Missing details
+        Bot-->>Seller: Ask a follow-up question
+        Seller->>Bot: Supply a value or skip an optional field
+    end
+    Bot->>DB: Save validated draft
+    Bot-->>Seller: Show review card
+    Seller->>Bot: Tap Publish
+    Bot->>DB: Commit reviewed changes atomically
+    Bot-->>Seller: Return storefront link
+```
+
+**Ribbon Studio** runs in a separate Lambda. It reads published product details from DynamoDB, uses Bedrock for copy, and combines uploaded photos with prices and a shop QR code. It saves the rendered designs in private S3 and sends previews to Telegram.
+
+### From checkout to dispatch
+
+The Store API calculates prices and discounts on the server. One DynamoDB transaction reserves stock and daily capacity and creates the order. If any check fails, none of those writes take effect.
+
+```mermaid
+flowchart TB
+    Reserved["Order reserved"] --> Wait["Step Functions waits for a payment screenshot"]
+    Wait -->|Uploaded to S3| Check["Payment Lambda<br/>Textract and Bedrock read the screenshot"]
+    Check --> Review{"Seller checks their bank<br/>and responds in Telegram"}
+    Review -->|Money received| Paid["Record payment and notify seller"]
+    Paid --> Dispatch["Seller marks ready for pickup or out for delivery"]
+    Dispatch --> Status["Customer sees the updated order status"]
+    Wait -->|No upload in 24 hours| Expire["Expire order"]
+    Review -->|No decision in 12 hours| Expire
+    Review -->|Not received| Reject["Reject order"]
+    Expire --> Release["Restore stock and daily capacity"]
+    Reject --> Release
+```
+
+The screenshot check flags discrepancies and reused payment references. **Only the seller can confirm receipt of funds.** See the [AWS SAM template](template.yaml) and [order state machine](statemachine/order_flow.asl.json) for the implementation.
+
+## For developers
 
 To explore the sample storefront locally, clone the repository and run:
 
