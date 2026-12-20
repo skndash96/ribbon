@@ -234,6 +234,10 @@ def prepare(chat, profile, data, items, photo=None):
 
 def handle(chat, profile, text):
     """Route typed input or a completed transcript; prices bypass AI."""
+    from common import studio
+
+    if studio.route(chat, profile, text):
+        return
     if not text.strip():
         return tg.send_message(chat, "I couldn't hear that. Please resend or type it.")
     d = recent(chat, "DRAFT")
@@ -328,7 +332,30 @@ def commit(chat, profile, d):
                 if profile["lang"] == "hi"
                 else "\nShare it on your WhatsApp status."
             )
-    tg.send_message(chat, text)
+    buttons = []
+    if d["new"]:
+        buttons.append([button("🎀 Create shop card", "promo:card"), button("Promote", "promo:menu")])
+    for change in d["changes"].values():
+        before, after = change["before"], change["after"]
+        if (
+            before
+            and before.get("stock") == 0
+            and after
+            and after.get("stock", 0) > 0
+            and after["active"]
+        ):
+            buttons.append(
+                [button("Back in stock · " + after["name"][:30], "promo:restock:" + after["id"])]
+            )
+            break
+    tg.send_message(chat, text, buttons)
+    if d["new"] and not profile.get("live") and os.getenv("AWS_LAMBDA_FUNCTION_NAME"):
+        from common import studio
+
+        try:
+            studio.queue(chat, dict(profile, live=True), "card")
+        except Exception as exc:
+            logging.warning("Automatic shop card unavailable: %s", type(exc).__name__)
 
 
 def replace(before, after):

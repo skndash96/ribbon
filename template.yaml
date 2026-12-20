@@ -81,6 +81,7 @@ Resources:
           - {Id: TemporaryProofs, Status: Enabled, Prefix: 'proofs/', ExpirationInDays: 30}
           - {Id: TemporaryTranscripts, Status: Enabled, Prefix: 'transcripts/', ExpirationInDays: 30}
           - {Id: TemporaryVoice, Status: Enabled, Prefix: 'media/voice/', ExpirationInDays: 30}
+          - {Id: StudioPreviews, Status: Enabled, Prefix: 'marketing/', ExpirationInDays: 30}
 
   TgWebhookFunction:
     Type: AWS::Serverless::Function
@@ -89,6 +90,8 @@ Resources:
       Handler: tg_webhook.app.lambda_handler
       Timeout: 60
       Policies:
+        - LambdaInvokePolicy:
+            FunctionName: !Ref MarketingFunction
         - Statement:
             - Effect: Allow
               Action: [states:SendTaskSuccess]
@@ -176,6 +179,8 @@ Resources:
       Timeout: 60
       MemorySize: 512
       Policies:
+        - LambdaInvokePolicy:
+            FunctionName: !Ref MarketingFunction
         - Statement:
             - Effect: Allow
               Action: [ssm:GetParameter]
@@ -204,6 +209,42 @@ Resources:
               detail-type: [Transcribe Job State Change]
               detail:
                 TranscriptionJobStatus: [COMPLETED, FAILED]
+
+  MarketingFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub ${AWS::StackName}-marketing
+      Handler: marketing.app.lambda_handler
+      MemorySize: 1024
+      Timeout: 120
+      EventInvokeConfig:
+        MaximumRetryAttempts: 0
+        MaximumEventAgeInSeconds: 300
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [ssm:GetParameter]
+              Resource:
+                - !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/ribbon/model_id
+                - !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/ribbon/telegram_token
+                - !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/ribbon/web_url
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:Query]
+              Resource: !GetAtt RibbonTable.Arn
+            - Effect: Allow
+              Action: [s3:GetObject]
+              Resource:
+                - !Sub ${MediaBucket.Arn}/media/photos/*
+                - !Sub ${MediaBucket.Arn}/media/avatars/*
+                - !Sub ${MediaBucket.Arn}/marketing/*
+            - Effect: Allow
+              Action: [s3:PutObject]
+              Resource: !Sub ${MediaBucket.Arn}/marketing/*
+            - Effect: Allow
+              Action: [bedrock:InvokeModel]
+              Resource:
+                - arn:aws:bedrock:*::foundation-model/amazon.nova-*
+                - !Sub arn:aws:bedrock:ap-south-1:${AWS::AccountId}:inference-profile/apac.amazon.nova-*
 
   ExpireReservation:
     Type: AWS::Serverless::Function

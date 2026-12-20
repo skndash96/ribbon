@@ -14,3 +14,5 @@ The demo uses original SVG artwork, an Amazon Polly Aditi welcome, and the follo
 | ribbon11 | https://images.unsplash.com/photo-1550617931-e17a7b70dce2 |
 
 Fredoka and Plus Jakarta Sans are self-hosted variable fonts from Fontsource. QRCode.js 1.0.0 is vendored from cdnjs. License texts are bundled next to the files in `web/assets/`.
+
+Studio uses [Google Fonts](https://github.com/google/fonts/tree/main/ofl) releases of Anton, Yeseva One, DM Sans, Fraunces Italic and Noto Sans Devanagari. The latter three are static instances (weights 640, 620 and 600 respectively). Each OFL license is included in `src/marketing/fonts/`. `src/marketing/styles.jpg` is generated from the sample photos by `scripts/preview_studio.py`.

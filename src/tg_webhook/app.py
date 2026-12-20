@@ -19,6 +19,7 @@ from common.bedrock import brainstorm
 from common.aws import bucket_name, get_param, get_param_or_default, table
 from common.i18n import msg
 from tg_webhook import settings, orders
+from common import studio
 
 LOG = logging.getLogger(__name__)
 LANGUAGES = {"hi": "हिन्दी", "en": "English", "ta": "தமிழ்", "te": "తెలుగు", "mr": "मराठी", "bn": "বাংলা"}
@@ -339,10 +340,12 @@ def _callback(callback):
         or callback["message"]["chat"].get("type", "private") != "private"
     ):
         return
-    if data.startswith(("ord:", "bank:", "dash:", "cfg:")):
+    if data.startswith(("ord:", "bank:", "dash:", "cfg:", "promo:")):
         profile = _profile(chat_id)
         if not profile:
             return
+        if data.startswith("promo:"):
+            return studio.queue(chat_id, profile, data[6:])
         if data == "cfg:open:setup":
             return settings.screen(chat_id, "fulfilment", True)
         if data.startswith("cfg:"):
@@ -403,8 +406,12 @@ def _message(message):
     profile = _profile(chat_id)
     setup = None if profile else _setup(chat_id)
     if profile:
+        if text.split(" ", 1)[0] in ("/promote", "/share", "/campaigns"):
+            settings.clear(chat_id)
+            return studio.route(chat_id, profile, text)
         if text == "/cancel":
             settings.clear(chat_id)
+            table().delete_item(Key=dict(pk=_chat_key(chat_id), sk="PROMO_INPUT"))
             table().delete_item(Key=dict(pk=_chat_key(chat_id), sk="PENDING"))
             return tg.send_message(chat_id, "Cancelled.")
         if text == "/summary":

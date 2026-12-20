@@ -17,6 +17,11 @@ flowchart LR
   Telegram --> Gateway[API Gateway] --> Bot[Webhook Lambda]
   Bot --> S3 --> Transcribe --> EventBridge --> Transcript[Transcript Lambda]
   Bot --> AI[Bedrock Converse]
+  Bot --> Studio[Marketing Lambda]
+  Transcript --> Studio
+  Studio --> AI
+  Studio --> S3
+  Studio --> Telegram
   Transcript --> AI
   AI --> Draft[Review in Telegram] --> DB[(DynamoDB)]
   Amplify --> Gateway --> API[Store API Lambda] --> DB
@@ -38,6 +43,16 @@ The catalog and checkout share integer-rupee pricing. Defaults shown on the init
 - `/summary` shows revenue, pending payments, balances, capacity, low stock and delivery queues. Export CSV for today, 7 days, 30 days or all orders (IST).
 
 The sample uses Polly audio. Real stores display the maker’s own uploaded audio and photos. The interface supports English and Hindi; maker-facing translations are partial.
+
+## Ribbon Studio
+
+![Six sample shop designs](src/marketing/styles.jpg)
+
+After first publication, Ribbon prepares a digital shop card. Use `/share` to make another. `/promote` opens the campaign menu; try a voice note or `/promote Make a Christmas story for my chocolate cake`. Choose an available item or live discount, then a format and design. English, Hindi and Roman Hinglish are supported. Review the copy and use **Download HD PNG** to post an image manually; the WhatsApp button shares text and a clean `/s/<slug>` link.
+
+Bedrock drafts the wording. Catalog prices, live discounts, capacity and QR destinations come from Ribbon. Campaigns do not change prices. A monogram replaces missing photography. Edit the headline or caption, try another design, or save the campaign. Previews are interactive for 24 hours. `/campaigns` reopens saved designs with refreshed catalog data; private S3 renders expire after 30 days.
+
+Run `python scripts/preview_studio.py /tmp/opencode/ribbon-posters` to generate all 18 sample layouts, a shop card and the design chooser without calling AWS. The sample QR codes point to the demo bakery.
 
 ## Development
 

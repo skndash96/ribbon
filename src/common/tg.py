@@ -83,7 +83,7 @@ def send_audio(chat_id, audio_bytes, caption=None):
     )
 
 
-def send_photo(chat_id, photo_bytes, caption=None, keyboard=None):
+def send_photo(chat_id, photo_bytes, caption=None, keyboard=None, filename=None):
     """Upload a photo to a Telegram chat."""
     fields = {"chat_id": chat_id, "caption": caption or "", "parse_mode": "HTML"}
     if keyboard:
@@ -96,8 +96,17 @@ def send_photo(chat_id, photo_bytes, caption=None, keyboard=None):
             "photo",
             "image/png" if png else "image/jpeg",
             photo_bytes,
-            "payment.png" if png else "payment.jpg",
+            filename or ("payment.png" if png else "payment.jpg"),
         ),
+    )
+
+
+def send_design(chat_id, data, format_name):
+    """Send the original PNG without Telegram photo compression."""
+    return _request(
+        "sendDocument",
+        {"chat_id": chat_id},
+        ("document", "image/png", data, f"ribbon-{format_name}.png"),
     )
 
 
