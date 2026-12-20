@@ -20,6 +20,7 @@ from common.aws import bucket_name, get_param, get_param_or_default, table
 from common.i18n import msg
 from tg_webhook import settings, orders
 from common import studio
+from common import conversation, guide
 
 LOG = logging.getLogger(__name__)
 LANGUAGES = {"hi": "हिन्दी", "en": "English", "ta": "தமிழ்", "te": "తెలుగు", "mr": "मराठी", "bn": "বাংলা"}
@@ -149,7 +150,14 @@ def _start(chat_id):
             chat_id,
             f"{msg(profile['lang'], 'existing')}\n"
             f"<b>{tg.escape(profile['name'])}</b>\n{tg.escape(_url(profile['slug']))}\n\n"
-            f"{msg(profile['lang'], 'catalog_help' if profile.get('live') else 'ready')}",
+            + (
+                "What would you like to work on? Ask a question, send a voice note or choose below."
+                if profile.get("live")
+                else "Your link will open once we publish. What’s the first thing you sell? Just tell me its name, and I’ll help with the details."
+            ),
+            conversation.home()
+            if profile.get("live")
+            else [[dict(text="Personalize my shop", callback_data="cfg:open:setup")]],
         )
         return
     setup = _setup(chat_id)
@@ -283,6 +291,21 @@ def _text(chat_id, text, profile):
         _chat(chat_id, setup, text)
     elif setup["stage"] == "upi":
         upi = text.strip()
+        if upi.lower() in settings.UPI:
+            _set_setup(
+                chat_id,
+                "upi",
+                lang=setup["lang"],
+                name=setup["name"],
+                upiType=upi.lower(),
+                history=setup.get("history", []),
+            )
+            return tg.send_message(chat_id, msg(setup["lang"], "upi"))
+        if conversation.QUESTION.search(text) or guide.SKIP.fullmatch(text):
+            return tg.send_message(
+                chat_id,
+                "Your UPI ID tells customers where to pay. Find it under your profile in your UPI app. A personal or merchant ID works. I need the ID to open checkout, never a PIN or OTP. You can come back with /start.",
+            )
         if not UPI_RE.fullmatch(upi):
             tg.send_message(chat_id, msg(setup["lang"], "invalid_upi"))
             return
@@ -340,10 +363,15 @@ def _callback(callback):
         or callback["message"]["chat"].get("type", "private") != "private"
     ):
         return
-    if data.startswith(("ord:", "bank:", "dash:", "cfg:", "promo:")):
+    if data.startswith(("ord:", "bank:", "dash:", "cfg:", "promo:", "talk:", "tracking:")):
         profile = _profile(chat_id)
         if not profile:
             return
+        table().delete_item(Key=dict(pk=_chat_key(chat_id), sk="OPTIONS"))
+        if data.startswith("tracking:"):
+            return orders.confirm_tracking(chat_id, profile, data[9:])
+        if data.startswith("talk:"):
+            return conversation.callback(chat_id, profile, data[5:])
         if data.startswith("promo:"):
             return studio.queue(chat_id, profile, data[6:])
         if data == "cfg:open:setup":
@@ -406,13 +434,15 @@ def _message(message):
     profile = _profile(chat_id)
     setup = None if profile else _setup(chat_id)
     if profile:
+        if text.startswith("/"):
+            table().delete_item(Key=dict(pk=_chat_key(chat_id), sk="OPTIONS"))
         if text.split(" ", 1)[0] in ("/promote", "/share", "/campaigns"):
             settings.clear(chat_id)
             return studio.route(chat_id, profile, text)
         if text == "/cancel":
             settings.clear(chat_id)
-            table().delete_item(Key=dict(pk=_chat_key(chat_id), sk="PROMO_INPUT"))
-            table().delete_item(Key=dict(pk=_chat_key(chat_id), sk="PENDING"))
+            for sk in ("PROMO_INPUT", "PENDING", "DRAFT", "LAST_PHOTO", "DIALOG"):
+                table().delete_item(Key=dict(pk=_chat_key(chat_id), sk=sk))
             return tg.send_message(chat_id, "Cancelled.")
         if text == "/summary":
             return orders.summary(chat_id, profile)
@@ -431,10 +461,40 @@ def _message(message):
                     .get("Item")
                 )
                 if pending and pending["ttl"] > time.time() and pending.get("kind") == "tracking":
-                    return orders.add_tracking(chat_id, profile, pending, text)
+                    if conversation.SKIP.fullmatch(text):
+                        table().delete_item(Key=dict(pk=_chat_key(chat_id), sk="PENDING"))
+                        if pending.get("ship") and text.lower() != "cancel":
+                            return tg.send_message(
+                                chat_id,
+                                "Send this order without tracking?",
+                                [
+                                    [
+                                        dict(
+                                            text="Confirm dispatch",
+                                            callback_data=f"ord:{pending['orderId']}:ship",
+                                        )
+                                    ]
+                                ],
+                            )
+                        return tg.send_message(chat_id, "Okay, I’ll leave tracking unchanged.")
+                    if text.startswith("https://") or not conversation.QUESTION.search(text):
+                        return orders.review_tracking(chat_id, pending, text)
             setting = _setup(chat_id)
             if setting and setting["stage"] == "config":
-                return settings.input_message(chat_id, profile, setting, message, _save_media, UPI_RE)
+                if text and guide.SKIP.fullmatch(text):
+                    return settings.advance(chat_id, setting)
+                if (
+                    text
+                    and not conversation.QUESTION.search(text)
+                    and settings.typed_choice(chat_id, profile, setting, text)
+                ):
+                    return
+                if not (text and conversation.QUESTION.search(text)) and not (
+                    "voice" in message and setting["field"] != "welcome"
+                ):
+                    return settings.input_message(
+                        chat_id, profile, setting, message, _save_media, UPI_RE
+                    )
     if setup and setup["stage"] in {"name", "name_voice"} and text.startswith("/name "):
         name = text[6:].strip()
         if 0 < len(name) <= 80 and name.isprintable() and "@" not in name:
@@ -511,10 +571,14 @@ def _message(message):
                     "ttl": int(time.time()) + 600,
                 }
             )
-            tg.send_message(chat_id, msg(profile["lang"], "saved_photo"))
             if message.get("caption"):
                 desk.handle(chat_id, profile, message["caption"])
             else:
+                tg.send_message(
+                    chat_id,
+                    msg(profile["lang"], "saved_photo"),
+                    [[dict(text="Use on an existing product", callback_data="talk:upload")]],
+                )
                 desk.attach(chat_id, key)
     elif text and not text.startswith("/"):
         _text(chat_id, text, profile)

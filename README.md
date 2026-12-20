@@ -36,6 +36,9 @@ The catalog and checkout share integer-rupee pricing. Defaults shown on the init
 
 ## Managing a shop
 
+- Ask “What do I sell?” to read the current catalog, or “Add images of your choice to my catalog” to preview sample pictures. Uploaded photos take priority; selected example photographs are labeled on the storefront. Products without matching sample photos can use illustrated covers.
+- Start with just a product name. Ribbon asks for missing details by text or voice. **Skip** leaves an optional answer out or keeps its displayed default; **Review defaults** jumps to the review card. **Walk me through the details** covers stock, description, sizes, discounts and first-shop delivery rules. The maker must still confirm the card.
+- You can ask a question while a draft is open. Drafts expire after ten minutes; `/cancel` clears pending input. Settings, promotions, order selection and CSV menus also accept text choices. Bank decisions still require a tap.
 - `/settings` controls the illustrated or uploaded avatar, greeting, voice, fulfilment, language, theme, UPI type, payee name and ordering rules. `/contact` publishes a business number for calls, WhatsApp or both only if enabled. Supplier fulfilment is manual.
 - Customers can return through **My orders** on the same browser, or copy the private tracking link. Anyone with the link can see order items and payment progress. Contact details of buyers, payment images and bank review notes stay off the status page.
 - The payment page offers a UPI app link, QR, copyable ID and a short order reference. After upload, Textract and Bedrock check the image and Ribbon looks for reused payment references. **Even a green result requires a bank check.** The maker has 12 hours to review a submitted screenshot before the reservation is released. Reconcile any late transfers directly.
@@ -48,7 +51,7 @@ The sample uses Polly audio. Real stores display the maker’s own uploaded audi
 
 ![Six sample shop designs](src/marketing/styles.jpg)
 
-After first publication, Ribbon prepares a digital shop card. Use `/share` to make another. `/promote` opens the campaign menu; try a voice note or `/promote Make a Christmas story for my chocolate cake`. Choose an available item or live discount, then a format and design. English, Hindi and Roman Hinglish are supported. Review the copy and use **Download HD PNG** to post an image manually; the WhatsApp button shares text and a clean `/s/<slug>` link.
+After publication, Ribbon offers to prepare a digital shop card. Use `/share` to make another. `/promote` opens the campaign menu; try a voice note or `/promote Make a Christmas story for my chocolate cake`. Choose an available item or live discount, then a format and design. English, Hindi and Roman Hinglish are supported. Review the copy and use **Download HD PNG** to post an image manually; the WhatsApp button shares text and a clean `/s/<slug>` link.
 
 Bedrock drafts the wording. Catalog prices, live discounts, capacity and QR destinations come from Ribbon. Campaigns do not change prices. A monogram replaces missing photography. Edit the headline or caption, try another design, or save the campaign. Previews are interactive for 24 hours. `/campaigns` reopens saved designs with refreshed catalog data; private S3 renders expire after 30 days.
 

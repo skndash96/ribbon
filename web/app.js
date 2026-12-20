@@ -296,9 +296,11 @@ function price(p) {
   return `<div class="price">${money(p.price)} ${p.originalPrice ? `<del>${money(p.originalPrice)}</del>` : ""}</div>`;
 }
 function picture(p) {
-  return p.photo
-    ? `<img alt="${esc(p.name)}" src="${esc(p.photo)}">`
-    : `<div class="noimg">${esc(shop.shopEmoji)}</div>`;
+  if (p.photo) return `<img alt="${esc(p.name)}" src="${esc(p.photo)}">`;
+  if (p.placeholder === "none") return `<span>${tr("View details", "विवरण देखें")} →</span>`;
+  const asset = p.placeholder || "parcel.svg";
+  const sample = asset.endsWith(".webp");
+  return `<img alt="" src="/assets/${encodeURIComponent(asset)}">${sample ? `<small class="sample-label">${tr("Sample photo", "नमूना फोटो")}</small>` : ""}`;
 }
 function card(p) {
   const sale = p.originalPrice > p.price;
@@ -314,7 +316,7 @@ function card(p) {
       : low;
   return `<article class="${p.soldOut ? "sold" : ""}">
     ${label ? `<span class="badge ${sale ? "sale" : ""}">${label}</span>` : ""}
-    <button class="photo" data-action="detail" aria-label="${esc(p.name)}" data-id="${esc(p.id)}">${picture(p)}</button>
+    <button class="photo ${p.placeholder === "none" && !p.photo ? "plain" : ""}" data-action="detail" aria-label="${esc(p.name)}" data-id="${esc(p.id)}">${picture(p)}</button>
     <div class="info"><h3>${esc(p.name)}</h3><small>${esc(p.unit)} ${sale && low ? " · " + low : ""}</small>
     ${shop.products.length === 1 ? `<p class="muted">${esc(p.description)}</p>` : ""}
     <div class="row bottom">${price(p)}${controls(p)}</div></div></article>`;
@@ -724,7 +726,7 @@ document.addEventListener("click", async (e) => {
     case "detail":
       dialog(
         esc(p.name),
-        `<div class="detail">${picture(p)}</div><p>${esc(p.description)}</p><small>${esc([p.unit, ...(p.sizes || [])].join(" · "))}</small><div class="row total">${price(p)}${controls(p)}</div><p role="alert" class="error"></p>`,
+        `${p.placeholder === "none" && !p.photo ? "" : `<div class="detail">${picture(p)}</div>`}<p>${esc(p.description)}</p><small>${esc([p.unit, ...(p.sizes || [])].join(" · "))}</small><div class="row total">${price(p)}${controls(p)}</div><p role="alert" class="error"></p>`,
       );
       break;
     case "plus":

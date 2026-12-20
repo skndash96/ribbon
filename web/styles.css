@@ -380,6 +380,7 @@ article {
   position: relative;
 }
 .photo img,
+.detail img,
 .detail {
   object-fit: cover;
   width: 100%;
@@ -557,9 +558,28 @@ dialog[open] {
   font-size: 27px;
 }
 .detail {
+  position: relative;
+  overflow: hidden;
   aspect-ratio: 1.5;
   border-radius: 16px;
   margin: 0 0 14px;
+}
+.sample-label {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  background: #251916d9;
+  color: white;
+  padding: 5px 10px;
+  border-radius: 18px;
+  font-size: 12px;
+}
+.grid article .photo.plain {
+  aspect-ratio: auto;
+  height: auto;
+  min-height: 90px;
+  padding-top: 28px;
+  color: var(--deep);
 }
 .dates {
   display: grid;

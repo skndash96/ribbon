@@ -133,6 +133,19 @@ Language en English, hi Devanagari Hindi, mix Roman Hinglish. Default square. Us
 
 def compose(profile, draft, items, url):
     """Re-read the selected product on each render. Never mutate stock or offers."""
+    if draft["kind"] == "card" and not draft.get("headline") and not draft.get("previous"):
+        draft.update(
+            headline=profile["name"],
+            line=local(draft["lang"], ("Visit my shop", "मेरी दुकान देखें", "Meri dukaan dekhein")),
+            caption=local(
+                draft["lang"],
+                (
+                    "Here’s my shop. You can see the collection and order directly below.",
+                    "यह मेरी दुकान है। यहाँ से सामान देखें और ऑर्डर करें।",
+                    "Yeh meri dukaan hai. Yahan se dekh kar order karein.",
+                ),
+            ),
+        )
     if draft.get("infer") or not draft.get("headline"):
         result = write(draft, items)
         if draft.pop("infer", False):
@@ -215,7 +228,12 @@ def compose(profile, draft, items, url):
         detail = "  /  ".join(p["name"] for p in selected[:3])[:64] or line
     message = "\n\n".join(
         v
-        for v in [title, draft.get("caption") or line, "\n".join(facts), profile["name"] + "\n" + url]
+        for v in [
+            title,
+            draft.get("caption") or line,
+            "\n".join(facts),
+            (profile["name"] + "\n" if title != profile["name"] else "") + url,
+        ]
         if v
     )
     return (

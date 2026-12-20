@@ -18,6 +18,7 @@ from botocore.config import Config
 from botocore.exceptions import ClientError
 
 from common import db
+from common.pictures import SAMPLES
 from common.aws import bucket_name
 from common.orders import ref, received, public_maker, tracking
 from common.catalog import DEFAULTS, effective_price, today
@@ -78,6 +79,9 @@ def storefront(profile, rules):
             sizes=p.get("sizes", []),
             price=price,
             photo=media(p.get("photoKey")),
+            placeholder=p.get("placeholder")
+            if p.get("placeholder") in SAMPLES or p.get("placeholder") == "none"
+            else "parcel.svg",
             soldOut=p.get("stock") == 0,
         )
         if p.get("stock", 6) <= 5:

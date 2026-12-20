@@ -1,7 +1,8 @@
 """Optional maker setup and settings, always scoped to an enrolled chat."""
 
 import time
-from common import tg
+import re
+from common import tg, guide
 from common.aws import table
 from common.orders import phone
 from common.catalog import THEMES
@@ -25,7 +26,7 @@ FULFILMENT = {
 }
 UPI = {"personal": "Personal UPI", "merchant": "Merchant UPI", "unknown": "Not sure"}
 CHANNELS = {"calls": "Calls", "whatsapp": "WhatsApp", "both": "Both", "private": "Keep private"}
-STEPS = ["fulfilment", "avatar", "welcome", "payee", "contact"]
+STEPS = ["fulfilment", "avatar", "greeting", "welcome", "theme", "payee", "contact"]
 MENU = {
     "avatar": "Portrait",
     "welcome": "Welcome audio",
@@ -64,7 +65,11 @@ def screen(chat, key="menu", wizard=False, extra=""):
     """No mandatory wizard: every optional step can be skipped."""
     if key == "menu":
         clear(chat)
-        return tg.send_message(chat, "🎀 Shop settings", buttons("cfg:open:", MENU))
+        return guide.options(
+            chat,
+            "What would you like to change? Say the setting or tap it below.",
+            buttons("cfg:open:", MENU),
+        )
     if key == "rules":
         clear(chat)
         return tg.send_message(
@@ -128,12 +133,40 @@ def advance(chat, state):
         i = STEPS.index(key) + 1 if key in STEPS else len(STEPS)
         return screen(chat, STEPS[i] if i < len(STEPS) else "done", True)
     clear(chat)
-    tg.send_message(chat, "Done · /settings")
+    tg.send_message(chat, "All set. What would you like to do next?")
+
+
+def typed_choice(chat, profile, state, text):
+    """Accept the equivalent of a visible button without requiring a tap."""
+    field = state["field"]
+    choices = {
+        "avatar": AVATARS,
+        "fulfilment": FULFILMENT,
+        "contact": CHANNELS,
+        "upi": UPI,
+        "theme": {k: k.replace("-", " ") for k in THEMES},
+        "lang": dict(en="English", hi="Hindi", ta="Tamil", te="Telugu", mr="Marathi", bn="Bengali"),
+    }.get(field, {})
+    answers = [
+        k
+        for k, v in choices.items()
+        if text.casefold() in (k, v.casefold())
+        or re.fullmatch(
+            r"(?:use |choose |i want |i prefer )?" + re.escape(k) + r"(?: please)?[.!]?", text.casefold()
+        )
+    ]
+    if len(answers) != 1:
+        return False
+    callback(chat, profile, state, f"cfg:{field}:{answers[0]}")
+    return True
 
 
 def callback(chat, profile, state, data):
     _, field, choice = data.split(":")
     if field == "open":
+        if choice == "rules":
+            clear(chat)
+            return guide.rules(chat, profile)
         return screen(chat, choice)
     if not state or state.get("field") != field:
         return tg.send_message(chat, "That selection expired. Open /settings.")

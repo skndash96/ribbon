@@ -187,8 +187,9 @@ Resources:
               Resource:
                 - !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/ribbon/model_id
                 - !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/ribbon/telegram_token
+                - !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/ribbon/web_url
             - Effect: Allow
-              Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:Query]
+              Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:Query, dynamodb:DeleteItem]
               Resource: !GetAtt RibbonTable.Arn
             - Effect: Allow
               Action: [s3:GetObject]

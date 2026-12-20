@@ -67,7 +67,7 @@ def card(profile, order):
         if status == "PAID":
             buttons.append([btn("Start preparing", "prep")])
         if status in ("PAID", "PREPARING"):
-            buttons.append([btn("Ready for pickup", "pickup"), btn("Out for delivery", "ship")])
+            buttons.append([btn("Ready for pickup", "pickup"), btn("Out for delivery", "dispatch")])
         elif status != "COMPLETED":
             buttons.append(
                 [btn("Mark delivered" if status == "OUT_FOR_DELIVERY" else "Mark collected", "finish")]

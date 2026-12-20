@@ -9,7 +9,7 @@ import boto3
 from botocore.exceptions import ClientError
 from jsonschema import ValidationError
 
-from common import db, tg
+from common import db, tg, guide, pictures
 from common.aws import table, bucket_name, get_param_or_default
 from common.catalog import DEFAULTS, candidates, changed, effective_price, normalize, today
 from common.extraction import interpret_message
@@ -43,7 +43,8 @@ def description(p):
         sale += " until " + p["discountUntil"]
     return (
         f"{tg.escape(p['name'])} · <b>₹{p['price']}</b>{sale} / {tg.escape(p.get('unit', 'each'))}"
-        f" · stock {p.get('stock', '∞')} · {'on' if p['active'] else 'off'}"
+        f" · stock {p.get('stock', 'unlimited')} · {'available' if p['active'] else 'hidden'}"
+        f" · {pictures.label(p)}"
     )
 
 
@@ -80,10 +81,10 @@ def preview(d):
         line = description(after) if after else "🗑 Delete"
         if before:
             line = description(before) + "\n→ " + line
-        if after and after.get("photoKey"):
-            line += " 📷"
-        if after and not before and after.get("desc"):
+        if after and after.get("desc"):
             line += "\n" + tg.escape(after["desc"])
+        if after and after.get("sizes"):
+            line += "\nSizes: " + tg.escape(", ".join(after["sizes"]))
         lines.append(line)
     old = d.get("oldRules", {})
     for key, value in d["rules"].items():
@@ -100,16 +101,30 @@ def preview(d):
             def display(v):
                 return tg.escape((", ".join(v) or "None") if isinstance(v, list) else v)
 
-            lines.append(f"{label}: {display(old.get(key, '—'))} → {display(value)}")
+            lines.append(
+                f"{label}: " + (f"{display(old[key])} → " if key in old else "") + display(value)
+            )
     if d.get("sold"):
         lines.append(f"Today: {d['used']} → {d['rules']['dailyCapacity']} booked")
-    return f"{tg.escape(d['emoji'])} <b>{d['theme']}</b>\n\n" + "\n\n".join(lines)
+    if d["new"]:
+        if not d["oldRules"]:
+            lines.append(
+                "No delivery area or cutoff unless shown. Customers can order on any date not marked closed."
+            )
+        lines.append(
+            "No description, sizes or discount unless shown. You can accept these choices or fill in the rest below."
+        )
+    return (
+        ("<b>Ready to publish?</b>" if d["new"] else "<b>Here’s what would change</b>")
+        + "\n\n"
+        + "\n\n".join(lines)
+    )
 
 
 def choose_item(chat, d, mode, items, question):
     d["options"] = [p["id"] for p in items]
     b = save(chat, d, mode)
-    tg.send_message(
+    guide.options(
         chat, question, [[b(p["name"], str(i))] for i, p in enumerate(items)] + [[b("Cancel", "cancel")]]
     )
 
@@ -124,6 +139,21 @@ def review(chat, d):
         if len(editable) > 1:
             return choose_item(chat, d, "photo", editable, "📷 Which product is in the photo?")
         editable[0]["photoKey"] = d.pop("photo")
+        editable[0].pop("placeholder", None)
+    if d.pop("guided", False):
+        d["questions"] = guide.missing(d)
+        for key, pair in d["changes"].items():
+            p = pair["after"]
+            if (
+                pair["before"]
+                and p
+                and (p.get("discountPct") or p.get("salePrice"))
+                and not p.get("discountUntil")
+                and any(p.get(k) != pair["before"].get(k) for k in ("discountPct", "salePrice"))
+            ):
+                d["questions"].append([key, "discountUntil"])
+        if d["questions"]:
+            return guide.ask(chat, d)
     b = save(chat, d, "review")
     keys = [
         [b("Publish" if d["new"] else "Apply all", "apply"), b("Cancel", "cancel")],
@@ -131,6 +161,23 @@ def review(chat, d):
     ]
     if editable:
         keys[1].append(b("Edit price", "edit"))
+        if any(not p.get("photoKey") for p in editable):
+            keys.append([b("Choose sample images", "samples")])
+    if d["new"] and guide.missing(d, True):
+        keys.append([b("Walk me through the details", "details")])
+    if any(p.get("placeholder") in pictures.SAMPLES for p in editable):
+        base = get_param_or_default("/ribbon/web_url", "https://ribbon.example.com").rstrip("/")
+        for asset in dict.fromkeys(p.get("placeholder") for p in editable):
+            if asset in pictures.SAMPLES:
+                keys.append(
+                    [
+                        dict(
+                            text="Preview · "
+                            + next(p["name"][:35] for p in editable if p.get("placeholder") == asset),
+                            url=base + "/assets/" + asset,
+                        )
+                    ]
+                )
     for part in preview(d).split("\n\n"):
         if len(part) > 4000:
             raise ValueError("Please split this into smaller updates.")
@@ -150,7 +197,7 @@ def request_price(chat, d, p):
     )
 
 
-def prepare(chat, profile, data, items, photo=None):
+def prepare(chat, profile, data, items, photo=None, *, guided=False):
     """Resolve names locally, merge multiple operations per row, snapshot versions."""
     current = {p["id"]: p for p in items}
     old = db.get(profile["pk"], "RULES") or {}
@@ -165,12 +212,17 @@ def prepare(chat, profile, data, items, photo=None):
         oldRules=old,
         new=bool(data.get("items")),
         danger=False,
+        guided=guided,
+        units=[],
+        providedRules=list(data.get("rules", {})),
         theme=profile.get("theme", data.get("theme", "bakery-warm")),
         emoji=profile.get("shopEmoji", data.get("shopEmoji", "🛍️")),
     )
     original_photo = photo
     for item in data.get("items", []):
         id_ = uid()
+        if item.get("unit"):
+            d["units"].append(id_)
         row = dict(
             pk=profile["pk"],
             sk="P#" + id_,
@@ -226,7 +278,14 @@ def prepare(chat, profile, data, items, photo=None):
             d["danger"] = True
             del current[key]
     if len({normalize(p["name"]) for p in current.values()}) != len(current):
-        raise ValueError("Use distinct product names. Include sizes or change the existing price.")
+        name = next(
+            p["name"]
+            for p in current.values()
+            if sum(normalize(q["name"]) == normalize(p["name"]) for q in current.values()) > 1
+        )
+        raise ValueError(
+            f"You already sell {name}. Would you like to change its price, add a photo, or list a different size?"
+        )
     if not d["changes"] and not d.get("sold") and not data.get("rules") and not actions:
         raise ValueError("Send a name and price first.")
     review(chat, d)
@@ -234,14 +293,12 @@ def prepare(chat, profile, data, items, photo=None):
 
 def handle(chat, profile, text):
     """Route typed input or a completed transcript; prices bypass AI."""
-    from common import studio
+    from common import conversation
 
-    if studio.route(chat, profile, text):
-        return
     if not text.strip():
         return tg.send_message(chat, "I couldn't hear that. Please resend or type it.")
     d = recent(chat, "DRAFT")
-    if d and d["mode"] == "price":
+    if d and d["mode"] == "price" and text.strip().removeprefix("₹").strip().isdecimal():
         value = text.strip().removeprefix("₹").strip()
         p = d["changes"][d["editing"]]["after"]
         if not value.isdecimal() or len(value) > 7 or not p.get("salePrice", 0) < int(value) <= 1000000:
@@ -252,16 +309,23 @@ def handle(chat, profile, text):
     photo = recent(chat, "LAST_PHOTO")
     ctx = dict(profile=profile, products=items)
     try:
+        request = conversation.turn(chat, profile, text, items, d, photo)
+        if not isinstance(request, str) or not request:
+            return
         if photo:
             ctx["image"] = (
                 boto3.client("s3").get_object(Bucket=bucket_name(), Key=photo["key"])["Body"].read()
             )
-        data = interpret_message(text, ctx)
+        data = interpret_message(request, ctx)
         latest = recent(chat, "LAST_PHOTO")
-        prepare(chat, profile, data, items, latest["key"] if latest else None)
+        prepare(chat, profile, data, items, latest["key"] if latest else None, guided=True)
     except (ValidationError, KeyError, StopIteration, TypeError, ClientError) as e:
         logging.warning("Catalog extraction failed (%s)", type(e).__name__)
-        tg.send_message(chat, "Please resend with product names, prices or the exact change.")
+        tg.send_message(
+            chat,
+            "I couldn’t read that clearly. Nothing was changed. Are you asking about your shop or trying to update something?",
+            conversation.home(),
+        )
     except ValueError as e:
         tg.send_message(chat, tg.escape(str(e))[:300])
 
@@ -269,6 +333,8 @@ def handle(chat, profile, text):
 def attach(chat, key):
     """Associate a photo sent after the product message with the open review."""
     d = recent(chat, "DRAFT")
+    if d and d["mode"] == "collect":
+        return guide.advance(chat, d, photo=key)
     if d and d["mode"] in ("review", "price") and d["changes"]:
         d["photo"] = key
         review(chat, d)
@@ -327,14 +393,11 @@ def commit(chat, profile, d):
         if "ribbon.example.com" in base:
             text += "\nलिंक जल्द चालू होगा।" if profile["lang"] == "hi" else "\nLink activates shortly."
         else:
-            text += (
-                "\nWhatsApp स्टेटस पर शेयर करें।"
-                if profile["lang"] == "hi"
-                else "\nShare it on your WhatsApp status."
-            )
+            text += "\nWhatsApp स्टेटस पर शेयर करें।" if profile["lang"] == "hi" else "\nYour shop is live."
     buttons = []
     if d["new"]:
         buttons.append([button("🎀 Create shop card", "promo:card"), button("Promote", "promo:menu")])
+        text += "\nWould you like a card with a QR code, or a poster for your new products?"
     for change in d["changes"].values():
         before, after = change["before"], change["after"]
         if (
@@ -349,13 +412,6 @@ def commit(chat, profile, d):
             )
             break
     tg.send_message(chat, text, buttons)
-    if d["new"] and not profile.get("live") and os.getenv("AWS_LAMBDA_FUNCTION_NAME"):
-        from common import studio
-
-        try:
-            studio.queue(chat, dict(profile, live=True), "card")
-        except Exception as exc:
-            logging.warning("Automatic shop card unavailable: %s", type(exc).__name__)
 
 
 def replace(before, after):
@@ -403,6 +459,23 @@ def callback(chat, profile, data):
             return tg.send_message(
                 chat, "Cancelled." if cmd == "cancel" else "Send a new voice note or message."
             )
+        if mode == "collect":
+            if cmd in ("defaults", "skip"):
+                return guide.advance(chat, d, "use defaults" if cmd == "defaults" else "skip")
+            if cmd.startswith("opt") and cmd[3:].isdigit():
+                choices = guide.FIELDS[d["questions"][0][1]][1]
+                if int(cmd[3:]) < len(choices):
+                    return guide.advance(chat, d, choices[int(cmd[3:])])
+            return
+        if cmd == "details" and mode == "review":
+            d["questions"] = guide.missing(d, True)
+            return guide.ask(chat, d)
+        if cmd == "samples" and mode == "review":
+            for pair in d["changes"].values():
+                p = pair["after"]
+                if p and not p.get("photoKey"):
+                    p["placeholder"] = pictures.sample(p["name"])
+            return review(chat, d)
         if cmd == "apply" and mode == "review" and d["danger"]:
             b = save(chat, d, "danger")
             return tg.send_message(
@@ -421,6 +494,7 @@ def callback(chat, profile, data):
                 "Which price?",
             )
         if cmd.isdecimal() and mode in ("edit", "pick", "photo"):
+            table().delete_item(Key=dict(pk=d["pk"], sk="OPTIONS"))
             key = d["options"][int(cmd)]
             if mode == "pick":
                 p = db.get(profile["pk"], "P#" + key)

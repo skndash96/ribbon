@@ -10,6 +10,7 @@ from urllib.parse import quote
 import boto3
 from PIL import Image, ImageOps
 from common import db, tg
+from common import guide
 from common.aws import table, bucket_name, get_param_or_default
 from common.catalog import effective_price, today
 from marketing.art import DEFAULT_STYLE, STYLES, SIZES, render
@@ -105,7 +106,7 @@ def handle(chat, profile, action, text):
         keys.append([button("Saved campaigns", "history")])
         slot = availability(profile)
         hint = f"\n{slot[1]} slots left for {slot[0]}." if slot and slot[1] <= 3 else ""
-        return tg.send_message(
+        return guide.options(
             chat,
             "<b>Ribbon Studio</b> · What are we sharing?"
             + hint
@@ -230,16 +231,31 @@ def handle(chat, profile, action, text):
             }
             if not choices:
                 raise ValueError("No matching item. Check /stock or confirm a catalog discount first.")
-            return tg.send_message(chat, "Which product?", grid(choices, uid + ":product:"))
+            return guide.options(
+                chat, "Which product? Say its name or tap one below.", grid(choices, uid + ":product:")
+            )
         if next_step == "formats":
-            return tg.send_message(chat, "Pick a format", grid(FORMATS, uid + ":format:"))
+            return guide.options(
+                chat,
+                "Where will you share it? Say a format, or skip for a square post.",
+                grid(FORMATS, uid + ":format:"),
+                default=f"promo:{uid}:format:square",
+            )
         if next_step == "langs":
-            return tg.send_message(chat, "Choose a language", grid(LANGS, uid + ":lang:"))
+            return guide.options(
+                chat,
+                "Which language? Skip to keep the current one.",
+                grid(LANGS, uid + ":lang:"),
+                default=f"promo:{uid}:lang:" + data["lang"],
+            )
         keys = grid({k: f"{i} · {v[0]}" for i, (k, v) in enumerate(STYLES.items(), 1)}, uid + ":style:")
+        guide.options(
+            chat, "Which design?", keys, default=f"promo:{uid}:style:" + data["style"], send=False
+        )
         return tg.send_photo(
             chat,
             Path(__file__).with_name("styles.jpg").read_bytes(),
-            "Pick a style · Sample layouts with demo photos. Your design uses your own shop.",
+            "Which style suits you? Say the number, tap below or skip to use your shop theme. These are example photos.",
             keys,
             filename="styles.jpg",
         )

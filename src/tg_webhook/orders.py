@@ -5,6 +5,7 @@ import io
 import json
 import re
 import time
+import uuid
 from collections import Counter
 from datetime import datetime, timedelta
 
@@ -12,6 +13,7 @@ import boto3
 from botocore.exceptions import ClientError
 
 from common import db, tg
+from common import guide
 from common.aws import table
 from common.catalog import today, DEFAULTS
 from common.orders import IST, CONFIRMED, PENDING, received, ref, tracking
@@ -97,7 +99,15 @@ def listing(chat, profile, kind, page):
     if page + 8 < len(records):
         keys.append([button("Next →", f"{kind}:{page + 8}")])
     keys.append([button("Export CSV", "csv"), button("Summary", "summary")])
-    tg.send_message(chat, f"{len(records)} orders · Choose an order for actions", keys)
+    if not records:
+        return tg.send_message(
+            chat, "No matching orders yet. You can check your other orders or share your shop.", keys
+        )
+    guide.options(
+        chat,
+        f"{len(records)} orders · Which one would you like to open? Tap it or say the order reference.",
+        keys,
+    )
 
 
 def export(chat, profile, days):
@@ -154,13 +164,14 @@ def dashboard(chat, p, data):
     if data == "dash:summary":
         return summary(chat, p)
     if data == "dash:csv":
-        return tg.send_message(
+        return guide.options(
             chat,
-            "Export orders placed in…",
+            "Which orders should I include? Say a period, or skip for the last 7 days.",
             [
                 [button("Today", "export:1"), button("7 days", "export:7")],
                 [button("30 days", "export:30"), button("All orders", "export:0")],
             ],
+            default="dash:export:7",
         )
     match = re.fullmatch(r"dash:(review|today|all|export):(\d{1,6})", data)
     if match:
@@ -209,15 +220,37 @@ def callback(chat, profile, data):
         return
     elif cmd == "address":
         return tg.send_message(chat, "<pre>" + tg.escape(cards.details(order)) + "</pre>")
-    elif cmd == "track":
+    elif cmd in ("track", "dispatch"):
+        if cmd == "dispatch" and status not in ("PAID", "PREPARING"):
+            return
         table().put_item(
             Item=dict(
-                pk=f"CHAT#{chat}", sk="PENDING", kind="tracking", orderId=oid, ttl=int(time.time()) + 600
+                pk=f"CHAT#{chat}",
+                sk="PENDING",
+                kind="tracking",
+                orderId=oid,
+                ship=cmd == "dispatch",
+                ttl=int(time.time()) + 600,
             )
         )
+        label = "Dispatch without new tracking" if cmd == "dispatch" else "Keep current details"
         return tg.send_message(
-            chat, f"{ref(order)} · Send a tracking ID or HTTPS link within 10 minutes. /cancel to skip."
+            chat,
+            f"{ref(order)} · Do you have a tracking ID or HTTPS link? Send it here, or leave it out. I’ll only show it to the customer after you confirm.",
+            [
+                [
+                    dict(
+                        text=label,
+                        callback_data="ord:" + oid + (":ship" if cmd == "dispatch" else ":skip"),
+                    )
+                ]
+            ],
         )
+    elif cmd == "skip":
+        pending = db.get(f"CHAT#{chat}", "PENDING")
+        if pending and pending.get("orderId") == oid:
+            table().delete_item(Key=dict(pk=pending["pk"], sk="PENDING"))
+        return tg.send_message(chat, "Okay, tracking stays as it was.")
     elif cmd == "balance" and received(order) < order["total"]:
         table().update_item(
             Key=key,
@@ -227,6 +260,9 @@ def callback(chat, profile, data):
     elif cmd == "prep" and status == "PAID":
         transition(order, status, "PREPARING")
     elif cmd in ("pickup", "ship") and status in ("PAID", "PREPARING"):
+        pending = db.get(f"CHAT#{chat}", "PENDING")
+        if pending and pending.get("orderId") == oid:
+            table().delete_item(Key=dict(pk=pending["pk"], sk="PENDING"))
         target = "READY_FOR_PICKUP" if cmd == "pickup" else "OUT_FOR_DELIVERY"
         if order.get("dispatchToken"):
             return complete(order["dispatchToken"], dict(status=target))
@@ -240,6 +276,34 @@ def callback(chat, profile, data):
     cards.notify(profile, db.get(**key))
 
 
+def review_tracking(chat, pending, text):
+    token = uuid.uuid4().hex[:12]
+    value = tracking(text)["value"]
+    if not value:
+        return tg.send_message(chat, "Please send a tracking ID or HTTPS link.")
+    table().put_item(Item=dict(pending, token=token, value=value))
+    label = "Save and dispatch" if pending.get("ship") else "Save tracking"
+    tg.send_message(
+        chat,
+        f"Show this tracking information to the customer?\n{tg.escape(value)}",
+        [
+            [
+                dict(text=label, callback_data="tracking:" + token),
+                dict(text="Cancel", callback_data=f"ord:{pending['orderId']}:skip"),
+            ]
+        ],
+    )
+
+
+def confirm_tracking(chat, profile, token):
+    pending = db.get(f"CHAT#{chat}", "PENDING")
+    if not pending or pending.get("token") != token or pending["ttl"] <= time.time():
+        return tg.send_message(chat, "That preview expired. Reopen the order to add tracking.")
+    add_tracking(chat, profile, pending, pending["value"])
+    if pending.get("ship"):
+        callback(chat, profile, f"ord:{pending['orderId']}:ship")
+
+
 def add_tracking(chat, profile, pending, text):
     info = tracking(text)
     if not info["value"]:
@@ -251,8 +315,13 @@ def add_tracking(chat, profile, pending, text):
             db.op(
                 "Delete",
                 dict(pk=pending["pk"], sk="PENDING"),
-                "orderId=:id",
-                {":id": pending["orderId"]},
+                "orderId=:id AND #ttl>:now" + (" AND #token=:token" if pending.get("token") else ""),
+                {
+                    ":id": pending["orderId"],
+                    ":now": int(time.time()),
+                    **({":token": pending["token"]} if pending.get("token") else {}),
+                },
+                names={"#ttl": "ttl", **({"#token": "token"} if pending.get("token") else {})},
             ),
         ]
     )
