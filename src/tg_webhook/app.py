@@ -14,7 +14,7 @@ import boto3
 from boto3.dynamodb.conditions import Key
 from botocore.exceptions import ClientError
 
-from common import tg
+from common import tg, desk
 from common.bedrock import brainstorm
 from common.aws import bucket_name, get_param, get_param_or_default, table
 from common.i18n import msg
@@ -31,37 +31,50 @@ def _chat_key(chat_id):
 
 def _setup(chat_id):
     """Fetch the maker's current setup step."""
-    item = table().get_item(Key={"pk": _chat_key(chat_id), "sk": "SETUP"}, ConsistentRead=True).get("Item")
+    item = (
+        table().get_item(Key={"pk": _chat_key(chat_id), "sk": "SETUP"}, ConsistentRead=True).get("Item")
+    )
     return item if item and item["ttl"] > time.time() else None
 
 
 def _set_setup(chat_id, stage, **fields):
     """Save a resumable onboarding step for one week."""
-    item = {"pk": _chat_key(chat_id), "sk": "SETUP", "stage": stage,
-            "ttl": int(time.time()) + 7 * 86400, **fields}
+    item = {
+        "pk": _chat_key(chat_id),
+        "sk": "SETUP",
+        "stage": stage,
+        "ttl": int(time.time()) + 7 * 86400,
+        **fields,
+    }
     table().put_item(Item=item)
 
 
 def _profile(chat_id):
     """Look up the immutable profile using the maker's chat id."""
-    response = table().query(IndexName="GSI1", KeyConditionExpression=Key("gsi1pk").eq(_chat_key(chat_id)),
-                             Limit=1)
+    response = table().query(
+        IndexName="GSI1", KeyConditionExpression=Key("gsi1pk").eq(_chat_key(chat_id)), Limit=1
+    )
     if response.get("Items"):
         return response["Items"][0]
     # A GSI is eventually consistent; consult the strongly consistent owner
     # immediately after account creation instead of offering another signup.
-    owner = table().get_item(Key={"pk": _chat_key(chat_id), "sk": "OWNER"},
-                             ConsistentRead=True).get("Item")
+    owner = (
+        table().get_item(Key={"pk": _chat_key(chat_id), "sk": "OWNER"}, ConsistentRead=True).get("Item")
+    )
     if owner:
-        return table().get_item(Key={"pk": f"M#{owner['slug']}", "sk": "PROFILE"},
-                                ConsistentRead=True).get("Item")
+        return (
+            table()
+            .get_item(Key={"pk": f"M#{owner['slug']}", "sk": "PROFILE"}, ConsistentRead=True)
+            .get("Item")
+        )
     return None
 
 
 def _url(slug):
     """Return the hosted store or a non-secret placeholder."""
-    base = get_param_or_default(os.environ.get("WEB_URL_PARAM", "/ribbon/web_url"),
-                                "https://ribbon.example.com").rstrip("/")
+    base = get_param_or_default(
+        os.environ.get("WEB_URL_PARAM", "/ribbon/web_url"), "https://ribbon.example.com"
+    ).rstrip("/")
     return f"{base}/store.html?slug={slug}"
 
 
@@ -75,21 +88,42 @@ def _slug(name):
 def _create_profile(chat_id, setup, upi):
     """Claim the chat exactly once and create its one store atomically."""
     slug = _slug(setup["name"])
-    profile = {"pk": f"M#{slug}", "sk": "PROFILE", "slug": slug,
-               "name": setup["name"], "chatId": str(chat_id), "lang": setup["lang"],
-               "upiVpa": upi, "gsi1pk": _chat_key(chat_id), "gsi1sk": "PROFILE"}
+    profile = {
+        "pk": f"M#{slug}",
+        "sk": "PROFILE",
+        "slug": slug,
+        "name": setup["name"],
+        "chatId": str(chat_id),
+        "lang": setup["lang"],
+        "upiVpa": upi,
+        "gsi1pk": _chat_key(chat_id),
+        "gsi1sk": "PROFILE",
+    }
     owner = {"pk": _chat_key(chat_id), "sk": "OWNER", "slug": slug}
     client = boto3.client("dynamodb")
     from boto3.dynamodb.types import TypeSerializer
+
     serializer = TypeSerializer()
     serialize = lambda item: {key: serializer.serialize(value) for key, value in item.items()}
     try:
-        client.transact_write_items(TransactItems=[
-            {"Put": {"TableName": os.environ["TABLE"], "Item": serialize(owner),
-                     "ConditionExpression": "attribute_not_exists(pk)"}},
-            {"Put": {"TableName": os.environ["TABLE"], "Item": serialize(profile),
-                     "ConditionExpression": "attribute_not_exists(pk)"}},
-        ])
+        client.transact_write_items(
+            TransactItems=[
+                {
+                    "Put": {
+                        "TableName": os.environ["TABLE"],
+                        "Item": serialize(owner),
+                        "ConditionExpression": "attribute_not_exists(pk)",
+                    }
+                },
+                {
+                    "Put": {
+                        "TableName": os.environ["TABLE"],
+                        "Item": serialize(profile),
+                        "ConditionExpression": "attribute_not_exists(pk)",
+                    }
+                },
+            ]
+        )
     except ClientError as exc:
         if exc.response["Error"]["Code"] != "TransactionCanceledException":
             raise
@@ -108,8 +142,11 @@ def _start(chat_id):
     """Resume onboarding or show the one existing store."""
     profile = _profile(chat_id)
     if profile:
-        tg.send_message(chat_id, f"{msg(profile['lang'], 'existing')}\n"
-                        f"<b>{tg.escape(profile['name'])}</b>\n{tg.escape(_url(profile['slug']))}")
+        tg.send_message(
+            chat_id,
+            f"{msg(profile['lang'], 'existing')}\n"
+            f"<b>{tg.escape(profile['name'])}</b>\n{tg.escape(_url(profile['slug']))}",
+        )
         return
     setup = _setup(chat_id)
     if setup and setup["stage"] == "upi":
@@ -118,8 +155,9 @@ def _start(chat_id):
         _show_chat(chat_id, setup)
     else:
         _set_setup(chat_id, "language")
-        keyboard = [[{"text": label, "callback_data": f"lang:{code}"}]
-                    for code, label in LANGUAGES.items()]
+        keyboard = [
+            [{"text": label, "callback_data": f"lang:{code}"}] for code, label in LANGUAGES.items()
+        ]
         tg.send_message(chat_id, msg("en", "choose_language"), keyboard)
 
 
@@ -137,14 +175,31 @@ def _save_media(chat_id, profile, kind, file_id, content_type):
 
 def _begin_name_transcription(chat_id, key, lang, job):
     """Asynchronously transcribe a voice shop name during setup."""
-    table().put_item(Item={"pk": f"JOB#{job}", "sk": "META", "chatId": str(chat_id),
-                           "kind": "setup_name", "ttl": int(time.time()) + 86400})
-    language = {"hi": "hi-IN", "en": "en-IN", "ta": "ta-IN", "te": "te-IN",
-                "mr": "mr-IN", "bn": "bn-IN"}[lang]
+    table().put_item(
+        Item={
+            "pk": f"JOB#{job}",
+            "sk": "META",
+            "chatId": str(chat_id),
+            "kind": "setup_name",
+            "ttl": int(time.time()) + 86400,
+        }
+    )
+    language = {
+        "hi": "hi-IN",
+        "en": "en-IN",
+        "ta": "ta-IN",
+        "te": "te-IN",
+        "mr": "mr-IN",
+        "bn": "bn-IN",
+    }[lang]
     boto3.client("transcribe").start_transcription_job(
-        TranscriptionJobName=job, LanguageCode=language, MediaFormat="ogg",
+        TranscriptionJobName=job,
+        LanguageCode=language,
+        MediaFormat="ogg",
         Media={"MediaFileUri": f"s3://{bucket_name()}/{key}"},
-        OutputBucketName=bucket_name(), OutputKey=f"transcripts/{job}.json")
+        OutputBucketName=bucket_name(),
+        OutputKey=f"transcripts/{job}.json",
+    )
 
 
 def _show_chat(chat_id, setup):
@@ -153,8 +208,10 @@ def _show_chat(chat_id, setup):
     history = setup.get("history", [])
     last = history[-1] if history else {}
     reply = tg.escape(last.get("reply", msg(lang, "shop_name")))
-    keyboard = [[{"text": name, "callback_data": f"pick:{setup['turn']}:{i}"}]
-                for i, name in enumerate(last.get("names", []))]
+    keyboard = [
+        [{"text": name, "callback_data": f"pick:{setup['turn']}:{i}"}]
+        for i, name in enumerate(last.get("names", []))
+    ]
     if keyboard:
         reply += "\n\n" + msg(lang, "confirm")
     elif not history:
@@ -164,8 +221,11 @@ def _show_chat(chat_id, setup):
 
 def _ask_upi(chat_id, lang, name):
     """Keep payment details outside the model conversation."""
-    tg.send_message(chat_id, f"<b>{tg.escape(name)}</b>\n{msg(lang, 'upi')}",
-                    [[{"text": msg(lang, "rethink"), "callback_data": "rethink"}]])
+    tg.send_message(
+        chat_id,
+        f"<b>{tg.escape(name)}</b>\n{msg(lang, 'upi')}",
+        [[{"text": msg(lang, "rethink"), "callback_data": "rethink"}]],
+    )
 
 
 def _choose(chat_id, setup, name):
@@ -186,8 +246,11 @@ def _chat(chat_id, setup, text):
     except Exception as exc:
         LOG.warning("Shop brainstorming unavailable (%s)", type(exc).__name__)
         reply, names = msg(lang, "fallback"), []
-    state = {"lang": lang, "turn": uuid.uuid4().hex[:10],
-             "history": history[-4:] + [{"user": text, "reply": reply, "names": names}]}
+    state = {
+        "lang": lang,
+        "turn": uuid.uuid4().hex[:10],
+        "history": history[-4:] + [{"user": text, "reply": reply, "names": names}],
+    }
     _set_setup(chat_id, "name", **state)
     _show_chat(chat_id, state)
 
@@ -197,8 +260,9 @@ def complete_name(chat_id, text, job=None):
     setup = _setup(chat_id)
     if not setup or setup["stage"] != "name_voice" or setup.get("job") != job:
         return
-    _set_setup(chat_id, "name", lang=setup["lang"], history=setup.get("history", []),
-               turn=setup.get("turn", ""))
+    _set_setup(
+        chat_id, "name", lang=setup["lang"], history=setup.get("history", []), turn=setup.get("turn", "")
+    )
     _chat(chat_id, setup, text)
 
 
@@ -224,9 +288,32 @@ def _text(chat_id, text, profile):
 
 
 def route_text(chat_id, text):
-    """Phase 3 extension point for the common voice/text catalog pipeline."""
-    profile = _profile(chat_id)
-    tg.send_message(chat_id, msg(profile["lang"], "received"))
+    """Route onboarded makers through catalog extraction."""
+    desk.handle(chat_id, _profile(chat_id), text)
+
+
+def catalog_voice(chat_id, profile, key, message_id):
+    """Record routing metadata before starting the asynchronous job."""
+    job = "ribbon-catalog-" + uuid.uuid4().hex
+    table().put_item(
+        Item={
+            "pk": "JOB#" + job,
+            "sk": "META",
+            "chatId": str(chat_id),
+            "messageId": message_id,
+            "kind": "catalog",
+            "maker": profile["pk"],
+            "ttl": int(time.time()) + 86400,
+        }
+    )
+    boto3.client("transcribe").start_transcription_job(
+        TranscriptionJobName=job,
+        LanguageCode=profile["lang"] + "-IN",
+        MediaFormat="ogg",
+        Media={"MediaFileUri": f"s3://{bucket_name()}/{key}"},
+        OutputBucketName=bucket_name(),
+        OutputKey=f"transcripts/{job}.json",
+    )
 
 
 def _callback(callback):
@@ -234,6 +321,11 @@ def _callback(callback):
     data = callback.get("data", "")
     chat_id = callback["message"]["chat"]["id"]
     tg.answer_callback(callback["id"])
+    if data.startswith(("c:", "q:")):
+        profile = _profile(chat_id)
+        if profile:
+            desk.callback(chat_id, profile, data)
+        return
     setup = _setup(chat_id)
     if not setup or _profile(chat_id):
         return
@@ -241,8 +333,13 @@ def _callback(callback):
         _set_setup(chat_id, "name", lang=data[5:])
         _show_chat(chat_id, {"lang": data[5:]})
     elif data == "rethink" and setup["stage"] == "upi":
-        _set_setup(chat_id, "name", lang=setup["lang"], history=setup.get("history", []),
-                   turn=uuid.uuid4().hex[:10])
+        _set_setup(
+            chat_id,
+            "name",
+            lang=setup["lang"],
+            history=setup.get("history", []),
+            turn=uuid.uuid4().hex[:10],
+        )
         tg.send_message(chat_id, msg(setup["lang"], "shop_name"))
     elif setup["stage"] == "name":
         if data == "ideas":
@@ -272,26 +369,45 @@ def _message(message):
             _choose(chat_id, setup, name)
         else:
             _show_chat(chat_id, setup)
+    elif profile and text == "/stock":
+        desk.stock(chat_id, profile)
     elif profile and text in {"/welcome", "/avatar"}:
         _set_setup(chat_id, text[1:], lang=profile["lang"])
-        tg.send_message(chat_id, msg(profile["lang"], "welcome_next" if text == "/welcome" else "avatar_next"))
+        tg.send_message(
+            chat_id, msg(profile["lang"], "welcome_next" if text == "/welcome" else "avatar_next")
+        )
     elif "voice" in message:
+        if message["voice"].get("duration", 0) > 60:
+            return tg.send_message(chat_id, "Please send a voice note under 60 seconds.")
         if profile:
             pending = _setup(chat_id)
             kind = "welcome" if pending and pending["stage"] == "welcome" else "voice"
             key = _save_media(chat_id, profile, kind, message["voice"]["file_id"], "audio/ogg")
             if kind == "welcome":
-                table().update_item(Key={"pk": profile["pk"], "sk": "PROFILE"},
-                                    UpdateExpression="SET welcomeVoiceKey = :k", ExpressionAttributeValues={":k": key})
+                table().update_item(
+                    Key={"pk": profile["pk"], "sk": "PROFILE"},
+                    UpdateExpression="SET welcomeVoiceKey = :k",
+                    ExpressionAttributeValues={":k": key},
+                )
                 table().delete_item(Key={"pk": _chat_key(chat_id), "sk": "SETUP"})
                 tg.send_message(chat_id, msg(profile["lang"], "welcome_saved"))
             else:
                 tg.send_message(chat_id, msg(profile["lang"], "saved_voice"))
+                try:
+                    catalog_voice(chat_id, profile, key, message.get("message_id", 0))
+                except ClientError:
+                    tg.send_message(chat_id, "Couldn't start transcription. Please type your message.")
         elif setup and setup["stage"] in {"name", "name_voice"}:
             key = _save_media(chat_id, None, "voice", message["voice"]["file_id"], "audio/ogg")
             job = f"ribbon-name-{uuid.uuid4().hex}"
-            _set_setup(chat_id, "name_voice", lang=setup["lang"], job=job,
-                       history=setup.get("history", []), turn=setup.get("turn", ""))
+            _set_setup(
+                chat_id,
+                "name_voice",
+                lang=setup["lang"],
+                job=job,
+                history=setup.get("history", []),
+                turn=setup.get("turn", ""),
+            )
             _begin_name_transcription(chat_id, key, setup["lang"], job)
             tg.send_message(chat_id, msg(setup["lang"], "saved_voice"))
         else:
@@ -304,15 +420,28 @@ def _message(message):
         kind = "avatars" if pending and pending["stage"] == "avatar" else "photos"
         key = _save_media(chat_id, profile, kind, message["photo"][-1]["file_id"], "image/jpeg")
         if kind == "avatars":
-            table().update_item(Key={"pk": profile["pk"], "sk": "PROFILE"},
-                                UpdateExpression="SET avatarKey = :k", ExpressionAttributeValues={":k": key})
+            table().update_item(
+                Key={"pk": profile["pk"], "sk": "PROFILE"},
+                UpdateExpression="SET avatarKey = :k",
+                ExpressionAttributeValues={":k": key},
+            )
             table().delete_item(Key={"pk": _chat_key(chat_id), "sk": "SETUP"})
             tg.send_message(chat_id, msg(profile["lang"], "avatar_saved"))
         else:
             # Phase 3 can attach a photo sent before OR after the product text.
-            table().put_item(Item={"pk": _chat_key(chat_id), "sk": "LAST_PHOTO",
-                                   "key": key, "ttl": int(time.time()) + 600})
+            table().put_item(
+                Item={
+                    "pk": _chat_key(chat_id),
+                    "sk": "LAST_PHOTO",
+                    "key": key,
+                    "ttl": int(time.time()) + 600,
+                }
+            )
             tg.send_message(chat_id, msg(profile["lang"], "saved_photo"))
+            if message.get("caption"):
+                desk.handle(chat_id, profile, message["caption"])
+            else:
+                desk.attach(chat_id, key)
     elif text and not text.startswith("/"):
         _text(chat_id, text, profile)
     elif not profile:
@@ -342,8 +471,11 @@ def lambda_handler(event, context):
             raise ValueError("Invalid update")
         function = os.environ.get("AWS_LAMBDA_FUNCTION_NAME")
         if function:
-            boto3.client("lambda").invoke(FunctionName=function, InvocationType="Event",
-                                          Payload=json.dumps({"_ribbon_internal": update}).encode())
+            boto3.client("lambda").invoke(
+                FunctionName=function,
+                InvocationType="Event",
+                Payload=json.dumps({"_ribbon_internal": update}).encode(),
+            )
         else:
             # Local tests can route without a network or Lambda service.
             _process_update(update)
@@ -361,9 +493,10 @@ def _process_update(update):
         update_id = update.get("update_id")
         if update_id is not None:
             try:
-                table().put_item(Item={"pk": f"TGUPDATE#{update_id}", "sk": "SEEN",
-                                       "ttl": int(time.time()) + 86400},
-                                 ConditionExpression="attribute_not_exists(pk)")
+                table().put_item(
+                    Item={"pk": f"TGUPDATE#{update_id}", "sk": "SEEN", "ttl": int(time.time()) + 86400},
+                    ConditionExpression="attribute_not_exists(pk)",
+                )
             except ClientError as exc:
                 if exc.response["Error"]["Code"] == "ConditionalCheckFailedException":
                     return

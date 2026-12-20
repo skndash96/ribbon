@@ -52,6 +52,8 @@ def bot(monkeypatch):
     monkeypatch.setattr(app, "get_param_or_default", lambda name, default: default)
     monkeypatch.setattr(app, "_save_media", lambda *args: "media/test")
     monkeypatch.setattr(app, "_begin_name_transcription", Mock())
+    monkeypatch.setattr(app, "catalog_voice", Mock())
+    monkeypatch.setattr(app.desk, "attach", Mock())
     monkeypatch.setattr(app, "brainstorm", Mock(side_effect=lambda lang, history, text, ideas: ("Nice!", [text])))
     monkeypatch.setenv("TABLE", "test-table")
     return data, send, answer
@@ -172,6 +174,7 @@ def test_onboarded_text_and_voice(bot, monkeypatch):
     webhook(message("stock 5"))
     route.assert_called_once_with(100, "stock 5")
     webhook(message(voice={"file_id": "product-voice"}))
+    app.catalog_voice.assert_called_once()
     assert bot[1].call_args.args[1] == app.msg("hi", "saved_voice")
 
 

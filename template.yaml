@@ -88,7 +88,7 @@ Resources:
     Properties:
       FunctionName: !Sub ${AWS::StackName}-tg-webhook
       Handler: tg_webhook.app.lambda_handler
-      Timeout: 29
+      Timeout: 60
       Policies:
         - Statement:
             - Effect: Allow
@@ -108,21 +108,26 @@ Resources:
                 - !Sub arn:aws:bedrock:ap-south-1:${AWS::AccountId}:inference-profile/apac.amazon.nova-*
             - Effect: Allow
               Action: [dynamodb:Query]
-              Resource: !Sub ${RibbonTable.Arn}/index/GSI1
+              Resource:
+                - !Sub ${RibbonTable.Arn}/index/GSI1
+                - !GetAtt RibbonTable.Arn
             - Effect: Allow
-              Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem, dynamodb:TransactWriteItems]
+              Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem, dynamodb:ConditionCheckItem]
               Resource: !GetAtt RibbonTable.Arn
             - Effect: Allow
               Action: [s3:PutObject]
               Resource:
                 - !Sub ${MediaBucket.Arn}/media/*
                 - !Sub ${MediaBucket.Arn}/transcripts/ribbon-name-*.json
+                - !Sub ${MediaBucket.Arn}/transcripts/ribbon-catalog-*.json
             - Effect: Allow
               Action: [s3:GetObject]
-              Resource: !Sub ${MediaBucket.Arn}/media/voice/pending-*/*.ogg
+              Resource:
+                - !Sub ${MediaBucket.Arn}/media/voice/*
+                - !Sub ${MediaBucket.Arn}/media/photos/*
             - Effect: Allow
               Action: [transcribe:StartTranscriptionJob]
-              Resource: !Sub arn:aws:transcribe:${AWS::Region}:${AWS::AccountId}:transcription-job/ribbon-name-*
+              Resource: !Sub arn:aws:transcribe:${AWS::Region}:${AWS::AccountId}:transcription-job/ribbon-*
       Events:
         Telegram:
           Type: HttpApi
@@ -135,13 +140,16 @@ Resources:
       Policies:
         - Statement:
             - Effect: Allow
-              Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:TransactWriteItems]
+              Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:ConditionCheckItem]
               Resource: !GetAtt RibbonTable.Arn
             - Effect: Allow
-              Action: [s3:GetObject, s3:PutObject]
-              Resource: !Sub ${MediaBucket.Arn}/*
+              Action: [s3:GetObject]
+              Resource: !Sub ${MediaBucket.Arn}/media/*
             - Effect: Allow
-              Action: [states:StartExecution, states:SendTaskSuccess]
+              Action: [s3:GetObject, s3:PutObject]
+              Resource: !Sub ${MediaBucket.Arn}/proofs/*
+            - Effect: Allow
+              Action: [states:StartExecution]
               Resource: !Ref OrderFlow
       Events:
         Health: {Type: HttpApi, Properties: {ApiId: !Ref RibbonApi, Path: /health, Method: GET}}
@@ -167,7 +175,9 @@ Resources:
               Resource: !GetAtt RibbonTable.Arn
             - Effect: Allow
               Action: [s3:GetObject]
-              Resource: !Sub ${MediaBucket.Arn}/*
+              Resource:
+                - !Sub ${MediaBucket.Arn}/transcripts/*
+                - !Sub ${MediaBucket.Arn}/media/photos/*
             - Effect: Allow
               Action: [bedrock:InvokeModel]
               Resource:
@@ -190,7 +200,22 @@ Resources:
       DefinitionUri: statemachine/order_flow.asl.json
       Policies: []
 
+  StoreHosting:
+    Type: AWS::Amplify::App
+    Properties:
+      Name: ribbon
+      Platform: WEB
+  StoreBranch:
+    Type: AWS::Amplify::Branch
+    Properties:
+      AppId: !GetAtt StoreHosting.AppId
+      BranchName: main
+      EnableAutoBuild: false
+      Stage: PRODUCTION
+
 Outputs:
+  HostingAppId: {Value: !GetAtt StoreHosting.AppId}
+  WebUrl: {Value: !Sub 'https://main.${StoreHosting.DefaultDomain}'}
   ApiUrl:
     Description: Throttled HTTP API base URL (no trailing slash)
     Value: !Sub https://${RibbonApi}.execute-api.${AWS::Region}.amazonaws.com/live
