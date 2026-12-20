@@ -1,94 +1,85 @@
-# Ribbon
+Built for [Winter Hacks by WeMakeDevs × AWS Builder Center](https://www.wemakedevs.org/aws/winter).
 
-A voice-first order desk for home sellers. A maker talks to a Telegram bot to build a storefront; customers place orders subject to capacity and stock constraints. **Screenshots are not proof of payment.** The maker checks their bank and manually confirms or rejects the order.
+# <img src="web/assets/bow.svg" width="38" alt=""> Ribbon
 
-## Try Ribbon
+**Run your home business from Telegram. Give customers one link to order.**
 
-- [Open the sample bakery](https://main.d38rapce59zmsw.amplifyapp.com/) — an interactive preview with sample data. This route never submits orders or payments.
-- [Open the maker bot](https://t.me/ribbon_chatbot) and send `/start`. Register a name and UPI ID. `/welcome` records a greeting; `/avatar` sets the shop portrait.
-- Send a photo with a caption or a voice note up to 60 seconds: “Chocolate cake ₹500 each, stock 8. Two days’ notice, 10 units a day, 50% advance.” Verify every field, correct prices or redo, then tap **Publish**. The bot returns your own shop link.
-- Use `/stock` for quick controls, or say “Chocolate cake ka stock 5 kar do” or “20 percent off chocolate cake until 25 December”. Only the latest review card works, for ten minutes. Delete and bulk disable require a second confirmation.
-- Customers choose an IST date, add items, enter their contact details, pay by UPI and send a JPG or PNG up to 5 MB. The status page refreshes every five seconds.
+Ribbon is a voice-first shop assistant for home sellers in India. Tell Ribbon what you make, how much it costs, and how many orders you can take. It builds a mobile storefront where customers can choose a delivery date, pay by UPI, and track their order without installing Telegram.
 
-## How it works
+**[Start your shop on Telegram](https://t.me/ribbon_chatbot?start=shop)** · **[Try the sample bakery](https://main.d38rapce59zmsw.amplifyapp.com/)**
 
-```mermaid
-flowchart LR
-  Telegram --> Gateway[API Gateway] --> Bot[Webhook Lambda]
-  Bot --> S3 --> Transcribe --> EventBridge --> Transcript[Transcript Lambda]
-  Bot --> AI[Bedrock Converse]
-  Bot --> Studio[Marketing Lambda]
-  Transcript --> Studio
-  Studio --> AI
-  Studio --> S3
-  Studio --> Telegram
-  Transcript --> AI
-  AI --> Draft[Review in Telegram] --> DB[(DynamoDB)]
-  Amplify --> Gateway --> API[Store API Lambda] --> DB
-  API --> SF[Step Functions] --> Review[Textract + Bedrock pre-check]
-  Review --> Maker[Bank review in Telegram] --> Dispatch[Dispatch and tracking]
-  SF --> Expiry[Release abandoned holds]
-  API --> S3
-  API --> Telegram
-```
+[![Sunita’s Kitchen on mobile: browse the collection, view a 500 g chocolate truffle cake, and review the ₹325 advance on a ₹650 order.](docs/storefront.jpg)](https://main.d38rapce59zmsw.amplifyapp.com/)
 
-The catalog and checkout share integer-rupee pricing. Defaults shown on the initial draft are 20 units per day, no lead time, and a 100% advance. Cutoff dates are exclusive; discount end dates are inclusive. Stock is unlimited when absent. Checkout validates the catalog revision, reserves daily capacity and stock, and creates the order in one transaction. Retrying with the same request ID returns the same reservation. Abandoned orders expire after 24 hours. Rejection returns inventory; submitted proofs await a human bank check.
+The sample bakery lets you try checkout without placing a real order or sending money.
 
-## Managing a shop
+## Open your shop with a voice note
 
-- `/restart` clears conversation state, unsaved drafts and temporary campaign previews while keeping the registered shop, products, orders and saved campaigns.
-- `/reset` in a private chat starts a five-minute deletion request. Tap **Reset everything**, then type `RESET` exactly. `/cancel` backs out before confirmation. After confirmation, the shop closes, order workflows stop, and Ribbon removes the maker and chat records, linked uploads, proofs and campaign files. No refunds are issued. Wait for the completion message, then use `/start`. If interrupted, `/reset` resumes the authorized cleanup.
-- Telegram history, links saved on customers’ devices, and AWS backup and execution-history retention are separate. Old transcripts without a remaining job record expire via the bucket lifecycle.
+Open [@ribbon_chatbot](https://t.me/ribbon_chatbot), send `/start`, and choose a language. Give your shop a name or ask Ribbon for ideas. Add the UPI ID where you want to receive payments.
 
-- Ask “What do I sell?” to read the current catalog, or “Add images of your choice to my catalog” to preview sample pictures. Uploaded photos take priority; selected example photographs are labeled on the storefront. Products without matching sample photos can use illustrated covers.
-- Start with just a product name. Ribbon asks for missing details by text or voice. **Skip** leaves an optional answer out or keeps its displayed default; **Review defaults** jumps to the review card. **Walk me through the details** covers stock, description, sizes, discounts and first-shop delivery rules. The maker must still confirm the card.
-- You can ask a question while a draft is open. Drafts expire after ten minutes; `/cancel` clears pending input. Settings, promotions, order selection and CSV menus also accept text choices. Bank decisions still require a tap.
-- `/settings` controls the illustrated or uploaded avatar, greeting, voice, fulfilment, language, theme, UPI type, payee name and ordering rules. `/contact` publishes a business number for calls, WhatsApp or both only if enabled. Supplier fulfilment is manual.
-- Customers can return through **My orders** on the same browser, or copy the private tracking link. Anyone with the link can see order items and payment progress. Contact details of buyers, payment images and bank review notes stay off the status page.
-- The payment page offers a UPI app link, QR, copyable ID and a short order reference. After upload, Textract and Bedrock check the image and Ribbon looks for reused payment references. **Even a green result requires a bank check.** The maker has 12 hours to review a submitted screenshot before the reservation is released. Reconcile any late transfers directly.
-- `/orders` reopens Telegram order cards. Confirm or reject, start preparation, mark pickup or dispatch, add an optional tracking ID or HTTPS link, record a remaining balance and mark completion. WhatsApp buttons open a draft for manual sending.
-- `/summary` shows revenue, pending payments, balances, capacity, low stock and delivery queues. Export CSV for today, 7 days, 30 days or all orders (IST).
+Then send a voice note or type a message:
 
-The sample uses Polly audio. Real stores display the maker’s own uploaded audio and photos. The interface supports English and Hindi; maker-facing translations are partial.
+> I make chocolate truffle cakes. ₹650 for half a kilo. I can bake eight a day, need two days’ notice, and take 50% in advance.
 
-## Ribbon Studio
+You can also start with just **“Chocolate cake.”** Ribbon asks for missing details one at a time. Send a photo, choose a labeled sample image, or leave the photo out. You can skip optional questions and review the defaults before you publish.
 
-![Six sample shop designs](src/marketing/styles.jpg)
+Tap **Publish** to get your shop link. Share it in a WhatsApp group, add it to your Instagram bio, or put it on a printed card. The link stays the same when you update your catalog.
 
-After publication, Ribbon offers to prepare a digital shop card. Use `/share` to make another. `/promote` opens the campaign menu; try a voice note or `/promote Make a Christmas story for my chocolate cake`. Choose an available item or live discount, then a format and design. English, Hindi and Roman Hinglish are supported. Review the copy and use **Download HD PNG** to post an image manually; the WhatsApp button shares text and a clean `/s/<slug>` link.
+## Keep the shop up to date
 
-Bedrock drafts the wording. Catalog prices, live discounts, capacity and QR destinations come from Ribbon. Campaigns do not change prices. A monogram replaces missing photography. Edit the headline or caption, try another design, or save the campaign. Previews are interactive for 24 hours. `/campaigns` reopens saved designs with refreshed catalog data; private S3 renders expire after 30 days.
+Use the same Telegram chat throughout the day. You can ask about your catalog while editing a product, then return to the draft.
 
-Run `python scripts/preview_studio.py /tmp/opencode/ribbon-posters` to generate all 18 sample layouts, a shop card and the design chooser without calling AWS. The sample QR codes point to the demo bakery.
+| Say or type | What Ribbon does |
+| --- | --- |
+| “What do I sell right now?” | Lists saved products, prices, stock, and availability. |
+| “Chocolate cake ka stock 5 kar do.” | Shows the current stock and the proposed change to five. |
+| “Give brownies 10% off.” | Asks when the offer should end. You can leave it open-ended. |
+| “Show me today’s orders.” | Opens the delivery queue so you can pick an order. |
+| “Make an Instagram story for my chocolate cake.” | Opens Ribbon Studio with your product details. |
 
-## Development
+Catalog changes wait for your approval. Deleting a product takes a second confirmation.
 
-Requires Python 3.12, AWS SAM and an AWS account in `ap-south-1`.
+## From checkout to delivery
 
-```sh
-python3.12 -m venv .venv
-.venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest -q
-sam validate --lint
-sam build
-```
+**Take only the orders you can fulfil.** Customers choose from dates that fit your preparation time, closing dates, and daily limit. Ribbon reserves stock and daily capacity together at checkout. If two customers try to buy the last cake, only one can reserve it.
 
-Run `python3 scripts/serve_web.py` for a local preview at `http://127.0.0.1:8456/`.
-Published storefronts use `/s/<slug>`. Amplify serves `store.html` at that path,
-and old `store.html?slug=...` links still open the same shop.
-For optional browser checks, install `playwright` and run `playwright install chromium`, then `python scripts/browser_smoke.py`.
-With AWS credentials, `python scripts/replay_message.py` and `python scripts/replay_transcript.py transcript.txt` call Bedrock without publishing. `python scripts/oversell_test.py` creates isolated synthetic test shops, reservations and Standard executions on the deployed stack.
+**Collect an advance or the full amount.** On a ₹650 cake with a 50% advance, the customer sees ₹325 due at checkout. They can open a UPI app, scan a QR code, or copy your UPI ID, then upload a payment screenshot.
 
-During signup, tap **Help me find an idea**, describe your interests, or give a
-shop name. Tap a suggested name to continue to UPI, or use `/name My Shop`
-to skip brainstorming. Ribbon keeps the last five exchanges in temporary setup
-state, removed on signup. The UPI step is handled outside Bedrock.
+**Check your bank before you accept.** Ribbon flags possible issues such as a mismatched amount or a reused transaction reference. A screenshot cannot prove that money arrived. Check your bank app, then confirm or reject the payment in Telegram.
 
-To deploy (requires credentials and explicit approval):
+**Keep customers updated.** Mark an order as in preparation, ready for pickup, or out for delivery. Add a tracking link if you have one. Customers see updates on their private order page, and you can record the remaining ₹325 when you collect it.
+
+For a daily overview, send `/summary` to see revenue, pending payments, outstanding balances, low stock, and upcoming deliveries. Export orders as a CSV for your records.
+
+## Share your work with Ribbon Studio
+
+Turn your product photos into posts, stories, and shop cards with a QR code that opens your storefront. Studio pulls prices and active discounts from your catalog, so you can try different designs without changing what customers pay.
+
+![Six Ribbon Studio layouts showing different ways to feature product photos, prices, and shop branding.](src/marketing/styles.jpg)
+
+Choose English, Hindi, or Hinglish, edit the caption, and download an HD image to post yourself. Save a design to reuse it with current prices later.
+
+## Quick reference
+
+| In Telegram | Use it to |
+| --- | --- |
+| `/settings` | Change your shop theme, greeting, contact options, UPI details, or ordering rules. |
+| `/stock` | Review prices and availability. |
+| `/orders` | Review payments and manage fulfilment. |
+| `/share` · `/promote` · `/campaigns` | Create a shop card, design a promotion, or reopen saved work. |
+| `/cancel` | Cancel the current action. |
+| `/restart` | Clear the conversation and unsaved drafts while keeping your shop and orders. |
+| `/reset` | Permanently delete your shop and orders after two confirmations. This does not issue refunds or clear Telegram history. |
+
+## For developers
+
+Ribbon uses Python 3.12 and AWS SAM. Amazon Transcribe turns voice notes into text, and Amazon Bedrock interprets requests. Lambda validates changes and calculates prices. DynamoDB transactions reserve inventory, while Step Functions coordinates payment review and reservation expiry.
+
+To explore the sample storefront locally, clone the repository and run:
 
 ```sh
-sam deploy --guided --stack-name ribbon --region ap-south-1 --capabilities CAPABILITY_IAM
-.venv/bin/python scripts/publish_web.py
+python3 scripts/serve_web.py
 ```
 
-Never commit Telegram credentials. Configure SSM parameters `/ribbon/telegram_token` and `/ribbon/telegram_secret` as SecureString, `/ribbon/model_id` as String, and optionally `/ribbon/web_url`. See `docs/deployment.md`.
+Open [localhost:8456](http://127.0.0.1:8456/). The sample shop runs without AWS credentials.
+
+[Deployment guide](docs/deployment.md) · [Asset credits](docs/assets.md)
