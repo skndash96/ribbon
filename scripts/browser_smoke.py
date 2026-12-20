@@ -49,6 +49,9 @@ def check(base):
             lambda route: route.fulfill(
                 json=dict(
                     name="Shop",
+                    products=[],
+                    dates=[],
+                    rules={"advancePercent": 50},
                     theme="craft-pastel",
                     avatarId="knitter",
                     shopEmoji="🧶",
@@ -76,6 +79,12 @@ def check(base):
             if not expected:
                 assert value in page.locator("main").inner_text()
             page.unroute("**/store/smoke/orders/*")
+        for path in ("/s/smoke", "/store.html?slug=smoke"):
+            page.goto(base.rstrip("/") + path)
+            page.wait_for_selector(".hero h1")
+            assert page.locator(".hero h1").inner_text() == "Shop"
+            assert page.url == base.rstrip("/") + "/s/smoke"
+        print("PASS direct and legacy storefront links")
         assert not errors, errors
         print("PASS language and safe tracking")
         browser.close()

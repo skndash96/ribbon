@@ -51,7 +51,9 @@ sam validate --lint
 sam build
 ```
 
-Serve `web/` directly with `python3 -m http.server 8456 --directory web`.
+Run `python3 scripts/serve_web.py` for a local preview at `http://127.0.0.1:8456/`.
+Published storefronts use `/s/<slug>`. Amplify serves `store.html` at that path,
+and old `store.html?slug=...` links still open the same shop.
 For optional browser checks, install `playwright` and run `playwright install chromium`, then `python scripts/browser_smoke.py`.
 With AWS credentials, `python scripts/replay_message.py` and `python scripts/replay_transcript.py transcript.txt` call Bedrock without publishing. `python scripts/oversell_test.py` creates isolated synthetic test shops, reservations and Standard executions on the deployed stack.
 

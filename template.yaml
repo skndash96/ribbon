@@ -280,6 +280,10 @@ Resources:
     Properties:
       Name: ribbon
       Platform: WEB
+      CustomRules:
+        - Source: /s/<*>
+          Target: /store.html
+          Status: '200'
   StoreBranch:
     Type: AWS::Amplify::Branch
     Properties:

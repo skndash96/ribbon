@@ -1,8 +1,14 @@
 "use strict";
 const $ = (selector) => document.querySelector(selector);
 const params = new URLSearchParams(location.search);
-const slug = params.get("slug") || "";
-const orderPage = location.pathname.includes("status");
+const shopRoute = location.pathname.match(/^\/s\/([a-z0-9-]{1,64})\/?$/);
+const slug = shopRoute?.[1] || params.get("slug") || "";
+const orderPage = /^\/status(?:\.html)?\/?$/.test(location.pathname);
+const shopPath = `/s/${encodeURIComponent(slug)}`;
+if (!orderPage && /^[a-z0-9-]{1,64}$/.test(slug) && (params.has("slug") || location.pathname !== shopPath)) {
+  params.delete("slug");
+  history.replaceState(null, "", shopPath + (params.size ? `?${params}` : "") + location.hash);
+}
 const preview = !slug && (!orderPage || params.get("id") === "SAMPLE");
 const base = `${window.RIBBON_API}/store/${encodeURIComponent(slug)}`;
 const modal = $("dialog");
@@ -612,7 +618,7 @@ async function track() {
         })
         .join("")}</ol>
       ${tracking ? `<p class="bubble">${tracking}</p>` : ""}
-      ${data.status === "AWAITING_PROOF" && data.payment ? `<a class="pill wide" href="store.html?slug=${encodeURIComponent(slug)}&id=${encodeURIComponent(id)}#pay">${tr("Continue payment", "भुगतान करें")}</a>` : ""}</div>
+      ${data.status === "AWAITING_PROOF" && data.payment ? `<a class="pill wide" href="${shopPath}?id=${encodeURIComponent(id)}#pay">${tr("Continue payment", "भुगतान करें")}</a>` : ""}</div>
       <div class="breakdown"><h3>${tr("Your order", "आपका ऑर्डर")}</h3>
       ${(data.items || []).map((item) => `<div class="line row"><span>${item.qty} × ${esc(item.name)}</span><b>${money(item.price * item.qty)}</b></div>`).join("")}
       <div class="row total">${tr("Total", "कुल")}<b>${money(data.total || 0)}</b></div>
@@ -620,7 +626,7 @@ async function track() {
       ${done ? "" : `<div class="row">${tr("Balance due", "शेष")}<b>${money((data.total || 0) - (data.amountReceived || 0))}</b></div>`}
       <div class="channels">${contact(ref)}</div></div></section>
       <button class="primary wide" data-action="save">${tr("Copy tracking link", "ट्रैकिंग लिंक कॉपी करें")}</button>
-      <a class="pill wide secondary" href="${preview ? "./" : "store.html?slug=" + encodeURIComponent(slug)}">${tr("Back to shop", "दुकान देखें")}</a></div>`;
+      <a class="pill wide secondary" href="${preview ? "./" : shopPath}">${tr("Back to shop", "दुकान देखें")}</a></div>`;
     if ($("main").dataset.render !== html) {
       $("main").innerHTML = html;
       $("main").dataset.render = html;

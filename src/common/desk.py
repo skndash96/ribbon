@@ -319,7 +319,7 @@ def commit(chat, profile, d):
     )
     text = "✅ बदलाव सेव हो गए!" if profile["lang"] == "hi" else "✅ Saved!"
     if profile.get("live") or d["new"]:
-        text += "\n" + tg.escape(base.rstrip("/") + "/store.html?slug=" + profile["slug"])
+        text += "\n" + tg.escape(base.rstrip("/") + "/s/" + profile["slug"])
         if "ribbon.example.com" in base:
             text += "\nलिंक जल्द चालू होगा।" if profile["lang"] == "hi" else "\nLink activates shortly."
         else:

@@ -76,7 +76,7 @@ def _url(slug):
     base = get_param_or_default(
         os.environ.get("WEB_URL_PARAM", "/ribbon/web_url"), "https://ribbon.example.com"
     ).rstrip("/")
-    return f"{base}/store.html?slug={slug}"
+    return f"{base}/s/{slug}"
 
 
 def _slug(name):
